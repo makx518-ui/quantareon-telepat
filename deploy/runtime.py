@@ -10,7 +10,9 @@ import modal
 # Modal hydrates functions. Keeping dependencies unconditional is required by
 # Modal's object graph/hydration model.
 telepat_secret = modal.Secret.from_name("quantareon-telepat-secrets")
-provider_secrets = [telepat_secret]
+# 09.11 (owner's permission): the OpenRouter key (Sonnet for the live avatar) in its own secret
+openrouter_secret = modal.Secret.from_name("telepat-openrouter")
+provider_secrets = [telepat_secret, openrouter_secret]
 
 app = modal.App("quantareon-telepat")
 
@@ -35,6 +37,9 @@ cpu_image = (
         "websockets>=12,<16",
         "kerykeion>=5.12,<6",
         "pyswisseph==2.10.3.2",
+        # 09.11 (owner): the voice judge of the pause (Smart Turn v3, runs on the CPU)
+        "numpy>=1.26,<3",
+        "onnxruntime>=1.18,<2",
     )
     .add_local_python_source("telepat", ignore=[])
     .add_local_python_source("deploy", ignore=[])

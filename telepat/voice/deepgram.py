@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import re
 import logging
 import os
 from time import perf_counter
@@ -54,6 +55,34 @@ _DEEPGRAM_REGIONAL_LANGUAGES = {
 }
 
 
+# Word hints (Deepgram Nova-3 keyterm prompting), taken from the site's voice
+# assistant (quantareon-engine: voice.py _ПОДСКАЗКИ_RU + chat.py DEEPGRAM_KEYTERMS),
+# so project words are heard the same way there and here.
+# Own list: TELEPAT_STT_KEYTERMS="a,b,c"; "off" disables.
+RU_KEYTERMS = (
+    "Квантареон", "Квантарион", "Телепат", "Влад", "брат", "Ксю",
+    "инсайт", "накшатра", "накшатры", "мухурта", "кундалини", "самадхи",
+    "сабианский", "сабианские градусы", "хора", "профекции", "синастрия",
+    "хорар", "эфемериды", "фрактал", "фрактальная астрология", "асцендент",
+    "натальная карта", "транзит", "гороскоп",
+    # 12.11 (owner's test): «астрофактал» was heard instead of the portal's main word
+    "Астро-Фрактал", "астрофрактал", "астрофрактальная астрология", "астрофрактальный",
+    # 12.11 (owner's test): the sky engine was heard as «Кераконин», «Кираконин»
+    "Керикион", "Kerykeion",
+    "поищи", "найди", "посмотри", "расскажи", "узнай", "проверь",
+    "Тбилиси", "Грузия", "Батуми", "лари", "биткоин",
+)
+
+
+def keyterms_for(language: str) -> list[str]:
+    own = os.getenv("TELEPAT_STT_KEYTERMS", "").strip()
+    if own.lower() in {"off", "no", "0", "нет"}:
+        return []
+    if own:
+        return [w.strip() for w in own.split(",") if w.strip()]
+    return list(RU_KEYTERMS) if str(language).lower().startswith("ru") else []
+
+
 def normalize_deepgram_language(language: str | None) -> str:
     value = (language or "multi").strip().replace("_", "-")
     lowered = value.lower()
@@ -73,6 +102,23 @@ def normalize_deepgram_language(language: str | None) -> str:
     return "multi"
 
 
+def _norm_words(text: str) -> list[str]:
+    return re.findall(r"[^\W_]+", (text or "").lower().replace("ё", "е"))
+
+
+def _merge_segment(basket: list[str], piece: str) -> None:
+    """09.11 (owner's test): the recognizer gave rough bits «Чтобы», «усовершенствовать» and then
+    the same words clean, «чтобы усовершенствовать тебя.» - the clean piece replaces the rough
+    bits it repeats instead of being glued after them («…чтобы усовершенствовать чтобы…»)."""
+    new = _norm_words(piece)
+    for k in range(len(basket)):
+        tail = _norm_words(" ".join(basket[k:]))
+        if tail and new[:len(tail)] == tail:
+            del basket[k:]
+            break
+    basket.append(piece)
+
+
 class DeepgramStreamingSTT:
     """Cleaned streaming STT donor from QUANTARION Platform."""
 
@@ -86,6 +132,8 @@ class DeepgramStreamingSTT:
         on_interim: TranscriptCallback | None = None,
         on_speech_start: EventCallback | None = None,
         on_disconnect: EventCallback | None = None,
+        on_dropped: TranscriptCallback | None = None,
+        on_segment: TranscriptCallback | None = None,
     ) -> None:
         self.api_key = os.getenv("DEEPGRAM_API_KEY", "")
         self.requested_language = (language or "ru").strip()
@@ -95,6 +143,9 @@ class DeepgramStreamingSTT:
         self.on_interim = on_interim
         self.on_speech_start = on_speech_start
         self.on_disconnect = on_disconnect
+        self.on_dropped = on_dropped        # 09.11: words heard but thrown away as unsure - shown on the board
+        self.on_segment = on_segment        # 09.11: every piece the recognizer gave us (to find lost words)
+        self.min_final_confidence = float(os.getenv("TELEPAT_STT_MIN_CONFIDENCE", "0.25"))
 
         self._ws = None
         self._receive_task: asyncio.Task | None = None
@@ -122,7 +173,10 @@ class DeepgramStreamingSTT:
             "vad_events": "true",
             "interim_results": "true",
         }
-        return f"{self.WS_URL}?{urlencode(params)}"
+        query = urlencode(params)
+        for term in keyterms_for(self.language):
+            query += "&" + urlencode({"keyterm": term})
+        return f"{self.WS_URL}?{query}"
 
     async def connect(self) -> None:
         if not self.configured:
@@ -251,8 +305,11 @@ class DeepgramStreamingSTT:
             raise RuntimeError(str(description))
 
         if event_type == "SpeechStarted":
-            # A fresh speech event must not inherit an unfinished stale buffer.
-            self._final_segments.clear()
+            # 09.11 (owner's test, the lost «Спасибо, брат, спасибо. Да, продолжаем наши тесты.»):
+            # this used to CLEAR the words already recognized but not yet passed on - after a short
+            # pause his new speech wiped the previous piece. Now they are passed on first (the talk
+            # glues the pieces by meaning), nothing he said is thrown away.
+            await self._flush_final_segments()
             await self._call(self.on_speech_start)
             return
 
@@ -284,10 +341,17 @@ class DeepgramStreamingSTT:
             await self._call(self.on_interim, preview)
             return
 
-        if transcript and is_final and confidence >= 0.50:
-            self._final_segments.append(transcript)
+        # The site assistant keeps finals above 0.25: better heard imperfectly than silently dropped.
+        if transcript and is_final and confidence >= self.min_final_confidence:
+            _merge_segment(self._final_segments, transcript)
+            if self.on_segment:
+                await self._call(self.on_segment, f"{transcript} ({confidence:.2f})")
+        elif transcript and is_final and self.on_dropped:
+            await self._call(self.on_dropped, f"{transcript} ({confidence:.2f})")
 
-        if speech_final:
+        # speech_final: Deepgram heard the pause. from_finalize: the browser's speech
+        # detector said "he finished" (like the assistant) and we asked Deepgram to flush.
+        if speech_final or event.get("from_finalize"):
             await self._flush_final_segments()
 
     @staticmethod

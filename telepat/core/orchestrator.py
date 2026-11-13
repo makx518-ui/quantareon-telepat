@@ -3,11 +3,13 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import weakref
-from collections.abc import Coroutine
+from collections.abc import AsyncIterator, Coroutine
 from dataclasses import dataclass, field
 from typing import Any
 from time import perf_counter
+from datetime import timezone
 
 from telepat.avatar.director import select_speaking_state
 from telepat.avatar.state_selector import select_avatar_state
@@ -16,6 +18,7 @@ from telepat.memory.compact import compact_memory
 from telepat.memory.service import memory_adapter
 from telepat.observability.metrics import runtime_metrics
 
+from . import talk_summary
 from .context_builder import build_context_packet, classify_intent
 from .models import ChatRequest, ChatResponse
 from .plan import OrchestrationPlan, build_plan
@@ -23,7 +26,20 @@ from .response_policy import ResponsePolicyError, apply_response_policy
 from .session_service import session_store
 
 
+
+def _parse_time(raw):
+    from datetime import datetime, timezone
+    if not raw:
+        return None
+    try:
+        when = datetime.fromisoformat(str(raw))
+    except Exception:
+        return None
+    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
 @dataclass(slots=True)
+
 class Orchestrator:
     """Central TELEPAT control plane.
 
@@ -143,10 +159,17 @@ class Orchestrator:
             request.message,
             plan,
         )
+        spoken = bool((request.metadata or {}).get("spoken"))
+        if spoken:
+            context.response_style["spoken"] = True
+            context.response_style["verbosity"] = "short, spoken aloud"
 
         try:
             reply, provider_name = await llm_router.generate(context)
-            reply = apply_response_policy(reply).text
+            reply = apply_response_policy(
+                reply,
+                max_chars=1500 if spoken else None,
+            ).text
         except ResponsePolicyError as exc:
             runtime_metrics.record(
                 "turn_total",
@@ -221,6 +244,193 @@ class Orchestrator:
             )
 
         return response
+
+    async def stream_chat(self, request: ChatRequest, meta: dict) -> AsyncIterator[str]:
+        """Spoken (live avatar) turn: reply text piece by piece, so the voice starts on the
+        first sentence. History and memory are written only when the reply finished
+        (an interrupted reply is not committed). `meta` gets user/session ids, intent,
+        provider, avatar_state and stage timings (memory_ms, first_token_ms, llm_ms)."""
+        session = session_store.get_or_create(
+            session_id=request.session_id,
+            user_id=request.user_id,
+            language=request.language,
+        )
+        meta["user_id"] = session.user_id
+        meta["session_id"] = session.session_id
+        lock = await self._turn_lock(session.session_id)
+        async with lock:
+            started = perf_counter()
+            intent = classify_intent(request.message, has_astro=session.astro_summary is not None)
+            plan = build_plan(intent)
+            meta["intent"] = plan.intent
+
+            if plan.use_memory and memory_adapter.configured:
+                # Memory must not hold the voice. 07.11 (owner): the live avatar does not wait
+                # at all - memory is fetched alongside the answer and lands in the session for
+                # the next turn (what was recalled at session start is already there).
+                budget = float(os.getenv("TELEPAT_AVATAR_MEMORY_BUDGET_SECONDS", "0"))
+                t0 = perf_counter()
+                task = asyncio.create_task(memory_adapter.recall(
+                    user_id=session.user_id, message=request.message, level=self._memory_level(plan)))
+                sid = session.session_id
+
+                def _keep(done: asyncio.Task) -> None:
+                    try:
+                        recalled = done.result()
+                    except BaseException:
+                        return
+                    if recalled:
+                        session_store.set_user_memory(sid, compact_memory(recalled))
+
+                finished = set()
+                if budget > 0:
+                    finished, _ = await asyncio.wait({task}, timeout=budget)
+                if task in finished:
+                    _keep(task)
+                else:
+                    task.add_done_callback(_keep)
+                    self._background_tasks.add(task)
+                    task.add_done_callback(self._background_tasks.discard)
+                    meta["memory_late"] = True
+                meta["memory_ms"] = round((perf_counter() - t0) * 1000)
+
+            context = build_context_packet(session, request.message, plan)
+            context.response_style["spoken"] = True
+            context.response_style["verbosity"] = "short, spoken aloud"
+            if (request.metadata or {}).get("brain"):     # 09.11: GPT or Sonnet for this turn (brain_route.py)
+                context.response_style["brain"] = request.metadata["brain"]
+            if (request.metadata or {}).get("owner"):     # 09.11: his admin page - «с тобой говорит Влад»
+                context.response_style["owner"] = True
+            # 12.11 (owner): facts found on the internet in the background, and the avatar going on by itself
+            if isinstance((request.metadata or {}).get("found"), list):
+                context.response_style["found"] = request.metadata["found"]
+            for key in ("place", "weather_here", "known"):   # 12.11 (owner): where he is, the weather there
+                if (request.metadata or {}).get(key):
+                    context.response_style[key] = request.metadata[key]
+            if (request.metadata or {}).get("proactive"):
+                context.response_style["proactive"] = True
+            if session.metadata.get("talk_started_at"):    # 12.11 (owner): where this talk began
+                context.response_style["talk_started_at"] = session.metadata["talk_started_at"]
+                if session.metadata.get("past_summary_for") == session.metadata["talk_started_at"]:
+                    context.response_style["past_summary"] = session.metadata.get("past_summary")
+            if session.metadata.get("talk_summary"):       # 09.11 (owner): the thread of a long talk
+                context.response_style["talk_summary"] = session.metadata["talk_summary"]
+            interrupted = (request.metadata or {}).get("interrupted")
+            if isinstance(interrupted, dict) and interrupted.get("question"):
+                context.response_style["interrupted"] = {
+                    "question": str(interrupted.get("question"))[:600],
+                    "spoken": str(interrupted.get("spoken") or "")[:900],
+                    "unsaid": str(interrupted.get("unsaid") or "")[:900],
+                }
+
+            parts: list[str] = []
+            t_llm = perf_counter()
+            async for piece in llm_router.stream(context, meta):
+                piece = piece.replace("\x00", "")          # 09.11: a stray NUL from the model
+                if not piece:
+                    continue
+                parts.append(piece)
+                yield piece
+            meta["llm_ms"] = round((perf_counter() - t_llm) * 1000)
+
+            reply = "".join(parts).strip()
+            if (request.metadata or {}).get("spoken"):
+                from telepat.llm.web_lookup import strip_marks
+                reply = strip_marks(reply) or reply      # 12.11: the hidden «look it up» mark is not kept
+            if not reply:
+                raise ConversationUnavailableError("Conversation provider returned an empty reply")
+            proactive = bool((request.metadata or {}).get("proactive"))
+            if not proactive:                             # 12.11: he said nothing - no «user» line for it
+                session_store.append(session.session_id, "user", request.message)
+            session_store.append(session.session_id, "assistant", reply)
+            if memory_adapter.configured and not proactive:
+                self._spawn_background(memory_adapter.store_exchange(
+                    user_id=session.user_id, message=request.message, response_text=reply))
+            self._keep_talk_thread(session)
+            meta["avatar_state"] = select_speaking_state(
+                intent=plan.intent, user_message=request.message, reply=reply, session_id=session.session_id)
+            meta["reply"] = reply
+            runtime_metrics.record("turn_total", (perf_counter() - started) * 1000, ok=True,
+                                   provider=meta.get("provider"))
+
+    def _keep_talk_thread(self, session) -> None:
+        """09.11 (owner): refresh the «о чём говорим» summary of a long live talk in the background."""
+        session_id = session.session_id
+        exchanges = int(session.metadata.get("talk_exchanges") or 0) + 1
+        session_store.update_metadata(session_id, talk_exchanges=exchanges)
+        if not talk_summary.due(exchanges):
+            return
+        began = _parse_time(session.metadata.get("talk_started_at"))     # 12.11: only this talk's lines
+        mine = [t for t in session.history
+                if began is None or t.created_at.replace(tzinfo=t.created_at.tzinfo or timezone.utc) >= began]
+        older = [(t.role, t.content) for t in mine[:-talk_summary.VISIBLE_LINES]]
+        if not older:
+            return
+        previous = str(session.metadata.get("talk_summary") or "")
+
+        async def job() -> None:
+            fresh = await talk_summary.refresh(previous, older)
+            if fresh:
+                session_store.update_metadata(session_id, talk_summary=fresh)
+
+        self._spawn_background(job())
+
+    def note_opener(self, *, session_id: str | None, user_id: str | None, language: str, text: str) -> None:
+        """09.11: the live avatar opened the talk himself - the talk history starts with his phrase,
+        so the model knows he already greeted (and what he asked)."""
+        if not session_id or not text:
+            return
+        session = session_store.get_or_create(session_id=session_id, user_id=user_id, language=language)
+        # 12.11 (owner): the same tab keeps the session - a new talk starts here; the last talk becomes a
+        # memory, retold in the background while the greeting plays (prompt.py shows it, not its lines)
+        from datetime import datetime, timezone
+        started = datetime.now(timezone.utc).isoformat()
+        last_began = _parse_time(session.metadata.get("talk_started_at"))
+        past = [(t.role, t.content) for t in session.history
+                if last_began is None or (t.created_at.replace(tzinfo=t.created_at.tzinfo or timezone.utc) >= last_began)]
+        previous = " ".join(str(session.metadata.get(k) or "") for k in ("past_summary", "talk_summary")).strip()
+        session_store.update_metadata(session.session_id, talk_started_at=started, talk_summary="",
+                                      talk_exchanges=0, past_summary="", past_summary_for="")
+        session_store.append(session.session_id, "assistant", text)
+        if past:
+            sid = session.session_id
+
+            async def remember() -> None:
+                memory = await talk_summary.past_talk(previous, past[-40:])
+                state = session_store.get(sid)
+                if memory and state and state.metadata.get("talk_started_at") == started:
+                    session_store.update_metadata(sid, past_summary=memory, past_summary_for=started)
+            try:
+                self._spawn_background(remember())
+            except RuntimeError:                 # no running loop (a plain call in tests)
+                pass
+
+    def note_interrupted(self, *, session_id: str | None, user_id: str | None, language: str,
+                         question: str, spoken: str, cut_off: bool = True) -> None:
+        """Live avatar was interrupted: history keeps only what he really said aloud,
+        so the next answer knows where he stopped and does not repeat it."""
+        if not session_id or not question:
+            return
+        session = session_store.get_or_create(session_id=session_id, user_id=user_id, language=language)
+        if cut_off:
+            heard = (spoken.strip() + " …") if spoken.strip() else "…"
+        else:                                    # 08.11: answer shortened on purpose - he said exactly this
+            heard = spoken.strip() or "…"
+        history = session.history
+        if (len(history) >= 2 and history[-1].role == "assistant" and history[-2].role == "user"
+                and history[-2].content == question):
+            history[-1].content = heard          # the full reply was written, he heard only this part
+        else:
+            session_store.append(session.session_id, "user", question)
+            session_store.append(session.session_id, "assistant", heard)
+        # 09.11 (owner): an interrupted exchange is part of the talk too - the long memory keeps his
+        # question and what was really said aloud (a shortened answer was already filed in full)
+        if cut_off and memory_adapter.configured:
+            try:
+                self._spawn_background(memory_adapter.store_exchange(
+                    user_id=session.user_id, message=question, response_text=heard))
+            except RuntimeError:                 # no running loop (called outside a talk)
+                pass
 
     @staticmethod
     def _memory_level(plan: OrchestrationPlan) -> str:

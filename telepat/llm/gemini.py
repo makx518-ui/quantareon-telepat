@@ -3,12 +3,11 @@ from __future__ import annotations
 import asyncio
 import os
 
-from telepat.config.prompt_loader import load_prompt
 from telepat.config.settings import settings
 from telepat.core.models import ContextPacket
 
 from .base import ConversationProvider, ConversationResult, ProviderUsage
-from .prompt import build_context_payload
+from .prompt import build_context_payload, system_prompt
 
 
 def _normalize_gemini_usage(usage) -> ProviderUsage:
@@ -50,7 +49,7 @@ class GeminiConversationProvider(ConversationProvider):
 
         model = settings.model_for("gemini", settings.gemini_model)
         prompt = build_context_payload(context)
-        system_instruction = load_prompt("telepat.md")
+        system_instruction = system_prompt(context)
 
         def _call() -> ConversationResult:
             from google import genai

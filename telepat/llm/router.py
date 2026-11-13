@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
+import os
+from collections.abc import AsyncIterator
 from time import perf_counter
 
 from telepat.config.settings import settings
@@ -11,9 +15,10 @@ from telepat.observability.usage import usage_registry
 from .base import ConversationProvider, ConversationResult
 from .claude import ClaudeConversationProvider
 from .gemini import GeminiConversationProvider
-from .groq import GroqConversationProvider
+from .groq import GroqConversationProvider, QwenConversationProvider
 from .mock import MockConversationProvider
 from .openai import OpenAIConversationProvider
+from .openrouter import OpenRouterConversationProvider
 
 
 logger = logging.getLogger(__name__)
@@ -29,10 +34,12 @@ class LLMRouter:
     def __init__(self) -> None:
         providers: list[ConversationProvider] = [
             GroqConversationProvider(),
+            QwenConversationProvider(),
             GeminiConversationProvider(),
             OpenAIConversationProvider(),
             ClaudeConversationProvider(),
             MockConversationProvider(),
+            OpenRouterConversationProvider(),
         ]
         self._providers = {provider.name: provider for provider in providers}
 
@@ -134,6 +141,199 @@ class LLMRouter:
             "No conversation provider succeeded"
             + (f" ({', '.join(errors)})" if errors else "")
         )
+
+    def _stream_order(self, context: ContextPacket) -> list[str]:
+        order = self._order()
+        style = getattr(context, "response_style", None) or {}
+        # 12.11 (owner): the live avatar answers with the brain chosen on his switch (GPT or Sonnet,
+        # telepat/core/avatar_brain.py); GPT-120 on Groq is Sonnet's backup
+        brain = str(style.get("brain") or "gpt").lower()
+        base = [n for n in order if n not in ("openrouter", "qwen")]
+        if not style.get("spoken"):
+            return base
+        rest = [n for n in base if n != "groq"]
+        # 12.11 (owner): Sonnet -> (a second Sonnet, in the race) -> Qwen -> GPT-120; Qwen -> GPT-120;
+        # GPT -> Qwen
+        if brain == "sonnet":
+            return ["openrouter", "qwen", "groq", *rest]
+        if brain == "qwen":
+            return ["qwen", "groq", *rest]
+        return ["groq", "qwen", *rest]
+
+    def _stream_race(self, context: ContextPacket, meta: dict, order: list[str]) -> AsyncIterator[str]:
+        return _race_stream_impl(self, context, meta, order)
+
+    async def stream(self, context: ContextPacket, meta: dict) -> AsyncIterator[str]:
+        """Reply pieces as they are written. Streams from the first configured provider that can
+        stream; if it fails (or is silent too long) before any text, the next one streams instead
+        (09.11: Sonnet first for the live avatar, GPT on Groq behind it), at last generate()."""
+        # 12.11 (live test): Sonnet once waited 4.5 s for its first word (the answer came after 6 s) -
+        # silent more than 2 s, GPT answers instead
+        first_wait = float(os.getenv("TELEPAT_AVATAR_FIRST_WORD_TIMEOUT", "6.0"))
+        order = self._stream_order(context)
+        # 13.11 (owner's board 06:09): Qwen on Groq now and then hung before its first word and the avatar was
+        # silent until he spoke again - Qwen gets Sonnet's insurance too (a second Qwen, then GPT)
+        if order and order[0] in ("openrouter", "qwen", "groq") and os.getenv("TELEPAT_AVATAR_HEDGE", "1") != "0":
+            won = False
+            async for piece in self._stream_race(context, meta, order):
+                won = True
+                yield piece
+            if won:
+                return
+            order = [n for n in order if n != order[0]]       # both failed before a word: the old way
+        for name in order:
+            candidate = self.get(name)
+            if candidate is None or not candidate.configured or name == "mock":
+                continue
+            if not hasattr(candidate, "stream"):
+                break
+            started = perf_counter()
+            sent = False
+            sink: dict = {}
+            pieces = candidate.stream(context, sink).__aiter__()
+            try:
+                while True:
+                    try:
+                        if not sent:
+                            # no brain holds the voice: silent too long -> the next one answers instead
+                            # (12.11 Sonnet; 13.11 every brain - Qwen once hung on Groq)
+                            piece = await asyncio.wait_for(pieces.__anext__(), timeout=first_wait)
+                        else:
+                            piece = await pieces.__anext__()
+                    except StopAsyncIteration:
+                        break
+                    if not sent:
+                        sent = True
+                        meta["first_token_ms"] = round((perf_counter() - started) * 1000)
+                    yield piece
+            except Exception as exc:
+                runtime_metrics.record("llm", (perf_counter() - started) * 1000, ok=False, provider=name)
+                logger.warning("LLM stream %s failed: %s", name, type(exc).__name__)
+                with contextlib.suppress(Exception):
+                    await pieces.aclose()
+                if sent:
+                    raise
+                meta.setdefault("fallback_from", name)
+                meta["fallback_reason"] = "timeout" if isinstance(exc, asyncio.TimeoutError) else type(exc).__name__
+                continue
+            runtime_metrics.record("llm", (perf_counter() - started) * 1000, ok=True, provider=name)
+            if sink.get("usage") is not None:
+                usage_registry.record(context.session_id, provider=name, model=sink.get("model") or name,
+                                      usage=sink["usage"])
+            meta["provider"] = name
+            meta["model"] = sink.get("model") or getattr(candidate, "model", None) or name
+            if "cached_tokens" in sink:
+                meta["cached_tokens"] = sink["cached_tokens"]      # 09.11: the description came from the cache
+            if sent:
+                return
+            break
+        started = perf_counter()
+        text, provider_name = await self.generate(context)
+        meta["provider"] = provider_name
+        meta["first_token_ms"] = round((perf_counter() - started) * 1000)
+        yield text
+
+
+async def _first_piece(name: str, candidate, context: ContextPacket):
+    sink: dict = {}
+    pieces = candidate.stream(context, sink).__aiter__()
+    try:
+        piece = await pieces.__anext__()
+    except BaseException:
+        with contextlib.suppress(Exception):
+            await pieces.aclose()
+        raise
+    return name, candidate, sink, pieces, piece
+
+
+async def _race_stream_impl(router: "LLMRouter", context: ContextPacket, meta: dict, order: list[str]):
+    """Sonnet answers. 12.11 (owner, measured): Sonnet's first word comes in ~1 s, but now and then an
+    OpenRouter server gets stuck (4 s, once 11 s) - a random hiccup on their side. So:
+    - Sonnet silent SECOND_AFTER s (1.5) -> the same question to a second Sonnet on other servers;
+    - both silent (or failed) GPT_AFTER s (6) -> GPT-120 answers (the last backup);
+    the first to speak wins, the others are stopped."""
+    first = order[0] if order else "openrouter"
+    if first in ("qwen", "groq"):   # 13.11: Qwen / GPT on Groq speak in 0.5-0.9 s - a second try after 2 s,
+        # the other brain after 5 (Qwen → GPT, GPT → Qwen)
+        second_after = float(os.getenv("TELEPAT_AVATAR_QWEN_SECOND_AFTER", "2.0"))
+        gpt_after = float(os.getenv("TELEPAT_AVATAR_QWEN_HEDGE_AFTER", "5.0"))
+    else:
+        second_after = float(os.getenv("TELEPAT_AVATAR_SONNET_SECOND_AFTER", "1.5"))
+        gpt_after = float(os.getenv("TELEPAT_AVATAR_HEDGE_AFTER", "6.0"))
+    give_up = float(os.getenv("TELEPAT_AVATAR_RACE_GIVE_UP", "14.0"))
+    sonnet = router.get(first)
+    if sonnet is None or not sonnet.configured:
+        return
+    second = sonnet.second() if hasattr(sonnet, "second") else sonnet
+    backup_name = next((n for n in order[1:] if (c := router.get(n)) is not None and c.configured
+                        and n != "mock" and hasattr(c, "stream")), None)
+    started = perf_counter()
+    one, two = ("openrouter", "openrouter2") if first == "openrouter" else (first, first + "2")
+    tasks: dict[asyncio.Task, str] = {asyncio.ensure_future(_first_piece(one, sonnet, context)): one}
+    launched = {one}
+    failures: dict[str, str] = {}
+    winner = None
+    while winner is None:
+        elapsed = perf_counter() - started
+        if two not in launched and (elapsed >= second_after or one in failures):
+            launched.add(two)                                # the first one is stuck (or failed)
+            tasks[asyncio.ensure_future(_first_piece(two, second, context))] = two
+            continue
+        sonnets_failed = {one, two} <= set(failures)
+        if backup_name and backup_name not in launched and (elapsed >= gpt_after or sonnets_failed):
+            launched.add(backup_name)                        # both Sonnets silent or failed: Qwen (then GPT-120)
+            tasks[asyncio.ensure_future(_first_piece(backup_name, router.get(backup_name), context))] = backup_name
+            continue
+        if not tasks or elapsed >= give_up:
+            break
+        next_at = [give_up]
+        if two not in launched:
+            next_at.append(second_after)
+        if backup_name and backup_name not in launched:
+            next_at.append(gpt_after)
+        timeout = max(0.0, min(next_at) - elapsed)
+        done, _ = await asyncio.wait(set(tasks), timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+        ok = [t for t in done if not t.cancelled() and t.exception() is None]
+        for t in done:
+            name = tasks.pop(t)
+            if t.cancelled() or t.exception() is not None:
+                failures[name] = "cancelled" if t.cancelled() else type(t.exception()).__name__
+        if ok:
+            ok.sort(key=lambda t: {one: 0, two: 1}.get(t.result()[0], 2))
+            winner = ok[0].result()
+            for t in ok[1:]:
+                with contextlib.suppress(Exception):
+                    await t.result()[3].aclose()
+    for t in list(tasks):
+        t.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    if winner is None:
+        for name, why in failures.items():
+            logger.warning("LLM race: %s failed: %s", name, why)
+        return
+    name, candidate, sink, pieces, piece = winner
+    meta["first_token_ms"] = round((perf_counter() - started) * 1000)
+    if name == two:
+        meta["route"] = {"openrouter": "первый Sonnet залип — ответил второй",
+                         "qwen": "первый Квин залип — ответил второй"}.get(one, "первый GPT залип — ответил второй")
+        name = one
+    elif name != one:
+        meta.setdefault("fallback_from", one)
+        meta["fallback_reason"] = failures.get(one) or "slow"
+    yield piece
+    try:
+        async for piece in pieces:
+            yield piece
+    except Exception as exc:
+        runtime_metrics.record("llm", (perf_counter() - started) * 1000, ok=False, provider=name)
+        raise
+    runtime_metrics.record("llm", (perf_counter() - started) * 1000, ok=True, provider=name)
+    if sink.get("usage") is not None:
+        usage_registry.record(context.session_id, provider=name, model=sink.get("model") or name, usage=sink["usage"])
+    meta["provider"] = name
+    meta["model"] = sink.get("model") or getattr(candidate, "model", None) or name
+    if "cached_tokens" in sink:
+        meta["cached_tokens"] = sink["cached_tokens"]
 
 
 llm_router = LLMRouter()

@@ -5,12 +5,11 @@ from typing import Any
 
 import httpx
 
-from telepat.config.prompt_loader import load_prompt
 from telepat.config.settings import settings
 from telepat.core.models import ContextPacket
 
 from .base import ConversationProvider, ConversationResult, ProviderUsage
-from .prompt import build_context_payload
+from .prompt import build_context_payload, system_prompt
 
 
 def _extract_claude_text(data: dict[str, Any]) -> str:
@@ -66,7 +65,7 @@ class ClaudeConversationProvider(ConversationProvider):
         payload = {
             "model": model,
             "max_tokens": 1200,
-            "system": load_prompt("telepat.md"),
+            "system": system_prompt(context),
             "messages": [
                 {
                     "role": "user",

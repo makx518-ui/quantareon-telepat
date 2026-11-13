@@ -4,7 +4,7 @@ import os
 
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, WebSocket
+from fastapi import FastAPI, HTTPException, Request, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -40,6 +40,7 @@ from telepat.security.rate_limit import (
     voice_connect_limit,
 )
 from telepat.voice.session import VoiceSession
+from telepat.avatar import anam
 
 
 @asynccontextmanager
@@ -209,6 +210,71 @@ async def chat(request: ChatRequest) -> ChatResponse:
         ) from exc
 
 
+@app.post("/avatar/anam/session")
+async def anam_session(request: Request) -> dict:
+    """Short-lived Anam session token for the live avatar (the API key stays on the server)."""
+    identity = request.client.host if request.client else "anonymous-avatar"
+    if not rate_limiter.allow("anam_session", identity, limit=voice_connect_limit()):
+        raise HTTPException(status_code=429, detail="avatar_rate_limited", headers={"Retry-After": "60"})
+    if not anam.configured():
+        raise HTTPException(status_code=503, detail="avatar_not_configured")
+    look = notes = expressivity = None
+    try:
+        body = await request.json()
+        if isinstance(body, dict) and isinstance(body.get("look"), str):
+            look = body["look"][:20]
+        if isinstance(body, dict) and body.get("notes") == "calm":      # 13.11: the calm-face experiment
+            notes = "calm"
+            if isinstance(body.get("expressivity"), (int, float)) and 0 <= body["expressivity"] <= 1:
+                expressivity = float(body["expressivity"])
+    except Exception:
+        pass
+    try:
+        return await anam.create_session_token(look, notes, expressivity)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="avatar_provider_unavailable") from exc
+
+
+@app.get("/avatar/anam/usage")
+async def anam_usage(request: Request) -> dict:
+    """Anam minutes this month: spent and left (for the owner's test board)."""
+    identity = request.client.host if request.client else "anonymous-avatar"
+    if not rate_limiter.allow("anam_usage", identity, limit=voice_connect_limit()):
+        raise HTTPException(status_code=429, detail="avatar_rate_limited", headers={"Retry-After": "60"})
+    if not anam.configured():
+        raise HTTPException(status_code=503, detail="avatar_not_configured")
+    try:
+        return await anam.usage_this_month()
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="avatar_usage_unavailable") from exc
+
+
+class AvatarBrainRequest(BaseModel):
+    brain: str
+    key: str
+
+
+@app.get("/avatar/brain")
+async def avatar_brain_get() -> dict:
+    """12.11 (owner): which brain the live avatar talks with now (GPT or Sonnet) - for his switch."""
+    from telepat.core import avatar_brain
+    return {"brain": await avatar_brain.get_brain()}
+
+
+@app.post("/avatar/brain")
+async def avatar_brain_set(body: AvatarBrainRequest, request: Request) -> dict:
+    """12.11 (owner): the switch - GPT or Sonnet for every talk; only with the owner's admin key."""
+    from telepat.core import avatar_brain
+    identity = request.client.host if request.client else "anonymous-avatar"
+    if not rate_limiter.allow("avatar_brain", identity, limit=voice_connect_limit()):
+        raise HTTPException(status_code=429, detail="avatar_rate_limited", headers={"Retry-After": "60"})
+    if body.brain.lower() not in (*avatar_brain.BRAINS, avatar_brain.OFF):
+        raise HTTPException(status_code=400, detail="unknown_brain")
+    if not await avatar_brain.is_owner_key(body.key):
+        raise HTTPException(status_code=403, detail="owner_key_required")
+    return {"brain": await avatar_brain.set_brain(body.brain)}
+
+
 @app.post("/session/astro", response_model=AstroSessionResponse)
 async def prepare_astro_session(
     request: AstroSessionRequest,
@@ -253,6 +319,29 @@ async def prepare_astro_session(
     )
 
 
+def _voice_place(params) -> dict | None:
+    """12.11 (owner): the visitor's place from the site's wheel (city, coordinates, country, time zone)."""
+    import re as _re
+    from zoneinfo import ZoneInfo
+    city = _re.sub(r"[^\w\s\-.,()'’]", "", str(params.get("place") or ""))[:60].strip()
+    try:
+        lat, lon = float(params.get("lat")), float(params.get("lon"))
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            raise ValueError
+    except (TypeError, ValueError):
+        lat = lon = None
+    tz = str(params.get("tz") or "")[:64]
+    try:
+        ZoneInfo(tz)
+    except Exception:
+        tz = ""
+    country = str(params.get("country") or "")[:2].upper()
+    if not city and lat is None and not tz:
+        return None
+    return {"city": city, "lat": None if lat is None else round(lat, 2), "lon": None if lon is None else round(lon, 2),
+            "tz": tz, "country_code": country if country.isalpha() else ""}
+
+
 @app.websocket("/ws/voice")
 async def voice_socket(websocket: WebSocket) -> None:
     params = websocket.query_params
@@ -285,5 +374,9 @@ async def voice_socket(websocket: WebSocket) -> None:
         user_id=params.get("user_id") or None,
         session_id=params.get("session_id") or None,
         language=params.get("language") or "ru",
+        audio_mode=params.get("audio"),
+        browser_vad=(params.get("vad") or "").lower() == "browser",
+        owner=(params.get("owner") or "") == "1",
+        place=_voice_place(params),
     )
     await voice_session.run()

@@ -21,6 +21,7 @@ PROVIDER_KEYS = (
     "AZURE_SPEECH_REGION",
     "MEMORY_API_URL",
     "MEMORY_API_KEY",
+    "ANAM_API_KEY",
 
     # Provider/model routing.
     "MEMORY_API_AUTH_HEADER",
@@ -85,6 +86,10 @@ def collect_provider_values() -> dict[str, str]:
         for key in PROVIDER_KEYS
         if (value := os.getenv(key, "")).strip()
     }
+
+    # The Anam secret was saved in GitHub together with its name ("ANAM_API_KEY=...").
+    if values.get("ANAM_API_KEY", "").startswith("ANAM_API_KEY="):
+        values["ANAM_API_KEY"] = values["ANAM_API_KEY"].split("=", 1)[1].strip()
 
     # Harmless marker ensures the named container can be created before
     # provider credentials are attached.

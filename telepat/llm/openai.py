@@ -5,12 +5,11 @@ from typing import Any
 
 import httpx
 
-from telepat.config.prompt_loader import load_prompt
 from telepat.config.settings import settings
 from telepat.core.models import ContextPacket
 
 from .base import ConversationProvider, ConversationResult, ProviderUsage
-from .prompt import build_context_payload
+from .prompt import build_context_payload, system_prompt
 
 
 def _extract_response_text(data: dict[str, Any]) -> str:
@@ -60,7 +59,7 @@ class OpenAIConversationProvider(ConversationProvider):
         model = settings.model_for("openai", settings.openai_model)
         payload = {
             "model": model,
-            "instructions": load_prompt("telepat.md"),
+            "instructions": system_prompt(context),
             "input": build_context_payload(context),
             "max_output_tokens": 1200,
             "store": False,

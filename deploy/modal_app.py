@@ -11,6 +11,9 @@ from deploy.runtime import app, cpu_image, provider_secrets
     min_containers=0,
     max_containers=1,
     scaledown_window=600,
+    # 07.11 (owner): Modal must not stop and move the server in the middle of a talk (it did once,
+    # 17:44 UTC - the avatar went silent). Costs 3x the CPU price; the server is small (~$0.80/month).
+    nonpreemptible=True,
 )
 @modal.asgi_app()
 def web():

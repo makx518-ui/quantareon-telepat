@@ -59,6 +59,14 @@ def _birth_fingerprint(birth: BirthData) -> str:
     return hashlib.sha256(payload).hexdigest()[:24]
 
 
+_background: set = set()
+
+
+def _keep_task(task) -> None:
+    _background.add(task)
+    task.add_done_callback(_background.discard)
+
+
 async def _bootstrap_memory(session: SessionState) -> bool:
     if not memory_adapter.configured:
         return bool(session.user_memory)
@@ -134,6 +142,14 @@ async def bootstrap_session(
     )
 
     memory_task = asyncio.create_task(_bootstrap_memory(session))
+    # 09.11 (owner): while the greeting clip plays, make the voice of the avatar's ready phrases
+    # (once per server) - he greets the very moment he appears
+    try:
+        from telepat.voice import openers
+        if not openers._voices:
+            _keep_task(asyncio.create_task(openers.prepare_voices()))
+    except Exception:
+        pass
     astro_task = None
 
     if request.birth is not None:

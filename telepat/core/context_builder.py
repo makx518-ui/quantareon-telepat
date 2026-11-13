@@ -52,7 +52,7 @@ def build_context_packet(
         language=session.language,
         current_message=message,
         intent=plan.intent,
-        conversation_history=history[-12:],
+        conversation_history=history[-30:],      # 12.11: the end of the past talk is kept as a memory (prompt.py)
         user_memory=session.user_memory if plan.use_memory else {},
         astro_summary=session.astro_summary if plan.use_astro else None,
         psychology=build_psychology_context(
