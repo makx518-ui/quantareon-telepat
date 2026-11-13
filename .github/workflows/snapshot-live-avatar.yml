@@ -1,0 +1,94 @@
+name: Snapshot live avatar code (read-only)
+
+# Копирует код, который сейчас реально работает на Modal (app quantareon-telepat,
+# функция web), и отдаёт его архивом. Ничего не выкладывает и не меняет.
+on:
+  push:
+    branches: [zhivoy-avatar-13-11]
+    paths:
+      - ".github/workflows/snapshot-live-avatar.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+      LIVE_URL: https://makx518--quantareon-telepat-web.modal.run
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Modal CLI
+        run: pip install "modal>=1.6,<2"
+
+      - name: Normalize Modal auth
+        shell: bash
+        run: |
+          CLEAN_ID="$(printf '%s' "$MODAL_TOKEN_ID" | grep -oE 'ak-[A-Za-z0-9]+' | head -n1)"
+          CLEAN_SECRET="$(printf '%s' "$MODAL_TOKEN_SECRET" | grep -oE 'as-[A-Za-z0-9]+' | head -n1)"
+          test -n "$CLEAN_ID" && test -n "$CLEAN_SECRET"
+          echo "::add-mask::$CLEAN_ID"
+          echo "::add-mask::$CLEAN_SECRET"
+          echo "MODAL_TOKEN_ID=$CLEAN_ID" >> "$GITHUB_ENV"
+          echo "MODAL_TOKEN_SECRET=$CLEAN_SECRET" >> "$GITHUB_ENV"
+
+      - name: Deployed apps
+        run: modal app list
+
+      - name: Wake live server
+        shell: bash
+        run: |
+          for i in 1 2 3 4 5 6; do
+            code="$(curl -s -o health.json -w '%{http_code}' -m 60 "$LIVE_URL/health" || true)"
+            echo "try $i: HTTP $code"
+            [ "$code" = "200" ] && break
+            sleep 10
+          done
+          cat health.json || true
+          echo
+
+      - name: Find running container
+        shell: bash
+        run: |
+          modal container list --json > containers.json
+          python - <<'PY'
+          import json, os
+          rows = json.load(open("containers.json"))
+          print(json.dumps(rows, ensure_ascii=False, indent=1))
+          def pick(r):
+              text = json.dumps(r).lower()
+              return "quantareon-telepat" in text
+          live = [r for r in rows if pick(r)] or rows
+          if not live:
+              raise SystemExit("no running containers")
+          r = live[0]
+          cid = next(v for k, v in r.items() if "container" in k.lower() and "id" in k.lower())
+          open(os.environ["GITHUB_ENV"], "a").write(f"CID={cid}\n")
+          print("container:", cid)
+          PY
+
+      - name: Copy code out of the live container
+        shell: bash
+        run: |
+          modal container exec --no-pty "$CID" -- sh -c 'echo "BUILD_SHA=$TELEPAT_BUILD_SHA"; ls -la /root' | tee live-info.txt
+          modal container exec --no-pty "$CID" -- sh -c \
+            'cd /root && tar czf /tmp/live.tgz --exclude=__pycache__ --exclude="*.pyc" $(ls -A /root | grep -vE "^\.(cache|local|config|npm)$") && base64 -w0 /tmp/live.tgz' \
+            > live.b64
+          base64 -d live.b64 > live-avatar-code.tgz
+          tar tzf live-avatar-code.tgz | head -400
+          echo "files: $(tar tzf live-avatar-code.tgz | wc -l)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: live-avatar-code
+          path: |
+            live-avatar-code.tgz
+            live-info.txt
+            health.json
+          retention-days: 30
