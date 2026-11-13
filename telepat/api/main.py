@@ -319,6 +319,15 @@ async def prepare_astro_session(
     )
 
 
+def _entry_point(params) -> tuple[float, float] | None:
+    """13.11 (owner): the coordinates the site's day card was built on (with the entry second)."""
+    try:
+        lat, lon = float(params.get("vlat")), float(params.get("vlon"))
+    except (TypeError, ValueError):
+        return None
+    return (round(lat, 2), round(lon, 2)) if -90 <= lat <= 90 and -180 <= lon <= 180 else None
+
+
 def _voice_place(params) -> dict | None:
     """12.11 (owner): the visitor's place from the site's wheel (city, coordinates, country, time zone)."""
     import re as _re
@@ -379,5 +388,6 @@ async def voice_socket(websocket: WebSocket) -> None:
         owner=(params.get("owner") or "") == "1",
         place=_voice_place(params),
         entry_iso=(params.get("vhod") or "")[:40] or None,   # 13.11: the second he entered the site
+        entry_at=_entry_point(params),                         # 13.11: where the day card was built
     )
     await voice_session.run()

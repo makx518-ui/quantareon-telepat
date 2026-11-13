@@ -198,11 +198,13 @@ class VoiceSession:
         owner: bool = False,
         place: dict | None = None,
         entry_iso: str | None = None,
+        entry_at: tuple[float, float] | None = None,
     ) -> None:
         self.websocket = websocket
         # 13.11 (owner): the chart of the second he entered the site - read by Sonnet in the background,
         # kept by the avatar as quiet knowledge (telepat/astro/entry_notes.py)
         self.entry_iso = entry_iso
+        self.entry_at = entry_at
         self._entry = None
         # 12.11 (owner): where the visitor is (the site's wheel: city, coordinates, time zone) - for the
         # avatar's sense of the world: his local time, the weather there, «здесь» for the tools
@@ -922,7 +924,11 @@ class VoiceSession:
             return
         if not entry_notes.allowed(owner=self.owner, paid=paid):
             return
-        self._entry = entry_notes.chart_for(self.user_id, self._here(), self.entry_iso)
+        where = dict(self._here() or {})
+        if self.entry_at:                       # the very point the site's day card was built on
+            where["lat"], where["lon"] = self.entry_at
+            where.setdefault("tz", "Europe/Samara")
+        self._entry = entry_notes.chart_for(self.user_id, where or None, self.entry_iso)
         if self._entry is None:
             return
         if self._entry.state in ("ready", "reading", "counting"):
