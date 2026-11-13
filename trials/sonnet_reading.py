@@ -93,6 +93,35 @@ def run() -> dict:
     return out
 
 
+def run_notes_high() -> dict:
+    """Только заметки: Сонет 5.5, размышление high, лимит 24000, прямой вызов OpenRouter с учётом расхода."""
+    import httpx
+    sys.path.insert(0, ENGINE)
+    sys.path.insert(0, os.path.join(ENGINE, "engine", "af"))
+    os.chdir(ENGINE)
+    from engine import chitatel as Ч, karta_dnya as KD
+    moment = datetime(*MOMENT, tzinfo=timezone(timedelta(hours=TZ)))
+    polka = KD.полка_для_модели(KD.полочка_дня(moment, LAT, LON, TZ, имя="гость", место=PLACE)["полка"])
+    body = {
+        "model": "anthropic/claude-sonnet-5.5",
+        "max_tokens": 24000,
+        "temperature": Ч.ТЕМПЕРАТУРА,
+        "reasoning": {"effort": "high"},
+        "usage": {"include": True},
+        "messages": [{"role": "system", "content": Ч._система(натал=True)},
+                     {"role": "user", "content": f"ПОЛНАЯ ПОЛОЧКА МАШИНЫ:\n\n{polka}\n\n{AVATAR_TASK}"}],
+    }
+    t0 = time.time()
+    r = httpx.post("https://openrouter.ai/api/v1/chat/completions", json=body, timeout=900,
+                   headers={"Authorization": "Bearer " + os.environ["OPENROUTER_API_KEY"].strip(),
+                            "X-Title": "QUANTAREON trial notes high"})
+    r.raise_for_status()
+    data = r.json()
+    ch = (data.get("choices") or [{}])[0]
+    return {"seconds": round(time.time() - t0, 1), "finish": ch.get("finish_reason"),
+            "usage": data.get("usage"), "notes_text": (ch.get("message") or {}).get("content") or ""}
+
+
 try:
     import modal
 
@@ -117,8 +146,21 @@ try:
     def trial_gemini() -> dict:
         return run()
 
+    @app.function(image=image, secrets=[modal.Secret.from_name("telepat-openrouter")], timeout=1800)
+    def trial_notes_high() -> dict:
+        return run_notes_high()
+
     @app.local_entrypoint()
     def main() -> None:
+        if os.environ.get("TRIAL_READER") == "sonnet-high":
+            r = trial_notes_high.remote()
+            os.makedirs("trials/out-high", exist_ok=True)
+            open("trials/out-high/B-zametki-dlya-avatara-high.md", "w").write(r["notes_text"])
+            meta = {k: v for k, v in r.items() if k != "notes_text"}
+            meta["notes_chars"] = len(r["notes_text"])
+            open("trials/out-high/meta.json", "w").write(json.dumps(meta, ensure_ascii=False, indent=1))
+            print(json.dumps(meta, ensure_ascii=False))
+            return
         gem = os.environ.get("TRIAL_READER") == "gemini"
         r = (trial_gemini if gem else trial).remote()
         d = "trials/out-gemini" if gem else "trials/out"

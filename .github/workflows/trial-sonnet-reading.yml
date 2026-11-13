@@ -43,13 +43,13 @@ jobs:
         working-directory: repo
         env:
           ENGINE_LOCAL: ${{ github.workspace }}/quantareon-engine
-          TRIAL_READER: gemini
+          TRIAL_READER: sonnet-high
         run: modal run trials/sonnet_reading.py
       - name: Save results into this branch
         working-directory: repo
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898+github-actions[bot]@users.noreply.github.com"
-          git add trials/out trials/out-gemini
-          git commit -m "Trial results: Gemini reads the 13.11 05:18 Izhevsk entry chart"
+          git add trials/out-high
+          git commit -m "Trial results: Sonnet high notes for the 13.11 05:18 Izhevsk entry chart"
           git push origin HEAD:zhivoy-avatar-13-11
