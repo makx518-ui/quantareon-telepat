@@ -1,0 +1,116 @@
+name: Snapshot live avatar turn model (read-only)
+
+# Достаёт модель smart-turn-v3.2-cpu.onnx из живого контейнера аватара на Modal
+# и кладёт её в эту ветку. Ничего не выкладывает. Подлинность — по sha256
+# файла внутри живого контейнера.
+on:
+  push:
+    branches: [zhivoy-avatar-13-11]
+    paths:
+      - ".github/workflows/snapshot-live-model.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+      LIVE_URL: https://makx518--quantareon-telepat-web.modal.run
+      MODEL: /root/telepat/voice/models/smart-turn-v3.2-cpu.onnx
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: zhivoy-avatar-13-11
+          path: repo
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Modal CLI
+        run: pip install "modal>=1.6,<2"
+
+      - name: Normalize Modal auth
+        shell: bash
+        run: |
+          CLEAN_ID="$(printf '%s' "$MODAL_TOKEN_ID" | grep -oE 'ak-[A-Za-z0-9]+' | head -n1)"
+          CLEAN_SECRET="$(printf '%s' "$MODAL_TOKEN_SECRET" | grep -oE 'as-[A-Za-z0-9]+' | head -n1)"
+          test -n "$CLEAN_ID" && test -n "$CLEAN_SECRET"
+          echo "::add-mask::$CLEAN_ID"
+          echo "::add-mask::$CLEAN_SECRET"
+          echo "MODAL_TOKEN_ID=$CLEAN_ID" >> "$GITHUB_ENV"
+          echo "MODAL_TOKEN_SECRET=$CLEAN_SECRET" >> "$GITHUB_ENV"
+
+      - name: Wake live server and find container
+        shell: bash
+        run: |
+          curl -s -m 60 -o /dev/null -w 'health HTTP %{http_code}\n' "$LIVE_URL/health" || true
+          modal container list --json > containers.json
+          CID="$(python -c "import json;r=[x for x in json.load(open('containers.json')) if x.get('app_name')=='quantareon-telepat'];print(r[0]['container_id'])")"
+          echo "CID=$CID" >> "$GITHUB_ENV"
+          echo "container: $CID"
+
+      - name: Live model checksum
+        shell: bash
+        run: |
+          SUM="$(modal container exec --no-pty "$CID" -- sh -c "sha256sum $MODEL" | tr -dc 'a-f0-9 ' | cut -d' ' -f1)"
+          SIZE="$(modal container exec --no-pty "$CID" -- sh -c "wc -c < $MODEL" | tr -dc 0-9)"
+          echo "live sha256 $SUM size $SIZE"
+          test -n "$SUM"
+          echo "LIVE_SUM=$SUM" >> "$GITHUB_ENV"
+          echo "LIVE_SIZE=$SIZE" >> "$GITHUB_ENV"
+
+      - name: Try the public copy (Pipecat, Hugging Face)
+        shell: bash
+        run: |
+          for url in \
+            "https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/main/smart-turn-v3.2-cpu.onnx" \
+            "https://huggingface.co/pipecat-ai/smart-turn-v3.2/resolve/main/smart-turn-v3.2-cpu.onnx" \
+            "https://huggingface.co/pipecat-ai/smart-turn/resolve/main/smart-turn-v3.2-cpu.onnx"; do
+            curl -sL -m 120 -o model.onnx "$url" || continue
+            S="$(sha256sum model.onnx | cut -d' ' -f1)"
+            echo "$url -> $S ($(wc -c < model.onnx) bytes)"
+            if [ "$S" = "$LIVE_SUM" ]; then echo "MATCH_URL=$url" >> "$GITHUB_ENV"; echo "public copy matches"; exit 0; fi
+          done
+          rm -f model.onnx
+          echo "no public copy matches"
+
+      - name: Fallback - copy straight from the live container in chunks
+        if: env.MATCH_URL == ''
+        shell: bash
+        run: |
+          : > model.onnx
+          CHUNK=4500
+          OFF=0
+          while [ "$OFF" -lt "$LIVE_SIZE" ]; do
+            WANT=$(( LIVE_SIZE-OFF < CHUNK ? LIVE_SIZE-OFF : CHUNK ))
+            for try in 1 2 3 4 5 6; do
+              modal container exec --no-pty "$CID" -- sh -c "tail -c +$((OFF+1)) $MODEL | head -c $CHUNK | base64 -w0" \
+                | tr -d '\r\n ' | base64 -d > part.bin 2>/dev/null || true
+              [ "$(wc -c < part.bin)" = "$WANT" ] && break
+              sleep 2
+            done
+            [ "$(wc -c < part.bin)" = "$WANT" ]
+            cat part.bin >> model.onnx
+            OFF=$((OFF+CHUNK))
+          done
+
+      - name: Verify and commit
+        shell: bash
+        run: |
+          S="$(sha256sum model.onnx | cut -d' ' -f1)"
+          echo "got $S, live $LIVE_SUM"
+          test "$S" = "$LIVE_SUM"
+          mkdir -p repo/telepat/voice/models
+          cp model.onnx repo/telepat/voice/models/smart-turn-v3.2-cpu.onnx
+          cd repo
+          echo "$LIVE_SUM  telepat/voice/models/smart-turn-v3.2-cpu.onnx" > .live-snapshot/model.sha256
+          git config user.name "github-actions[bot]"
+          git config user.email "41898+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Live avatar turn model smart-turn-v3.2-cpu.onnx (sha256 matches the live container)"
+          git push origin HEAD:zhivoy-avatar-13-11
