@@ -912,11 +912,15 @@ class VoiceSession:
 
         return self.stt.detected_language or "ru"
 
-    def _start_entry_chart(self) -> None:
-        """13.11 (owner): he appeared - the machine counts the chart of his entry second and Sonnet (high) reads
-        it in the background; the board shows each step. One visitor, one day - one reading."""
+    def _start_entry_chart(self, *, paid: bool = False) -> None:
+        """13.11 (owner): the machine counts the chart of his entry second and Sonnet (high) reads it in the
+        background; the board shows each step. One visitor, one day - one reading.
+        Who gets it: the owner's page at the greeting (tests); a visitor ONLY after the server confirmed the
+        payment - the payment flow (later) calls self.on_paid(); a browser message never starts it."""
         from telepat.astro import entry_notes
         if self._entry is not None or self.audio_mode != "pcm" or not entry_notes.enabled():
+            return
+        if not entry_notes.allowed(owner=self.owner, paid=paid):
             return
         self._entry = entry_notes.chart_for(self.user_id, self._here(), self.entry_iso)
         if self._entry is None:
@@ -929,6 +933,11 @@ class VoiceSession:
             self._trace("entry chart", text)
             await self._send_quiet({"type": "tool", "text": text})
         self._entry.start(tell)
+
+    def on_paid(self) -> None:
+        """13.11: the hook for the paid talk (to be wired later): call it ONLY from the server side, after the
+        cash desk confirmed the payment - from that moment the entry chart is counted and read."""
+        self._start_entry_chart(paid=True)
 
     def _entry_meta(self, transcript: str) -> dict:
         if self._entry is None:

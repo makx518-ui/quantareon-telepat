@@ -118,3 +118,9 @@ def test_run_flow_engine_down(monkeypatch):
     c = E.EntryChart(datetime(2026, 11, 13, 1, 18, tzinfo=timezone.utc), PLACE)
     asyncio.run(c._run(notify))
     assert c.state == "failed" and "не удалось" in told[-1] and c.prompt_block() == ""
+
+
+def test_only_owner_or_server_confirmed_payment():
+    assert E.allowed(owner=True, paid=False)
+    assert E.allowed(owner=False, paid=True)
+    assert not E.allowed(owner=False, paid=False)

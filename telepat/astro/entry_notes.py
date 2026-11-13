@@ -49,6 +49,13 @@ def enabled() -> bool:
     return os.getenv("TELEPAT_ASTRO_NOTES", "1") != "0" and bool(os.getenv("OPENROUTER_API_KEY", "").strip())
 
 
+def allowed(*, owner: bool, paid: bool) -> bool:
+    """13.11 (owner): «только когда с сервера пришло, что оплата прошла — с этого момента запускается карта».
+    The owner's page (his tests) - always; a visitor - only after the SERVER confirmed the payment
+    (never on the browser's word). Until the paid talk exists, visitors get no chart at all."""
+    return bool(owner or paid)
+
+
 def _method_system() -> str:
     """The engine reader's own system (chitatel._система(натал=True)): core + full method + natal rules + facts."""
     def read(name: str) -> str:
