@@ -104,7 +104,7 @@ try:
     )
     app = modal.App("telepat-sonnet-trial")
 
-    @app.function(image=image, secrets=[modal.Secret.from_name("quantareon-telepat-secrets")],
+    @app.function(image=image, secrets=[modal.Secret.from_name("quantareon-telepat-secrets"), modal.Secret.from_name("telepat-openrouter")],
                   timeout=3600, env={"CHITATEL": "openrouter",
                                      "READER_MODEL": "anthropic/claude-sonnet-5.5"})
     def trial() -> dict:
