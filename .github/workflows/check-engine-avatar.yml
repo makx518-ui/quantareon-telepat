@@ -1,0 +1,29 @@
+name: Check live engine /api/avatar/vhod (read-only)
+on:
+  push:
+    branches: [zhivoy-avatar-13-11]
+    paths: [".github/workflows/check-engine-avatar.yml"]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - shell: bash
+        run: |
+          for i in $(seq 1 40); do
+            NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            code="$(curl -s -m 90 -o r.json -w '%{http_code}' -X POST https://voice.quantareon.com/api/avatar/vhod \
+              -H 'Content-Type: application/json' \
+              -d "{\"iso\":\"$NOW\",\"lat\":56.85,\"lon\":53.21,\"tz_name\":\"Europe/Samara\",\"mesto\":\"Ижевск\"}" || true)"
+            echo "try $i: HTTP $code"
+            if [ "$code" = "200" ]; then
+              python3 -c "import json;d=json.load(open('r.json'));print({k:(v if not isinstance(v,(str,list)) else len(v)) for k,v in d.items()})"
+              curl -s -o /dev/null -w 'old moment -> HTTP %{http_code}\n' -X POST https://voice.quantareon.com/api/avatar/vhod -H 'Content-Type: application/json' -d '{"iso":"1987-05-10T12:00:00+04:00","lat":56.85,"lon":53.21,"tz":4}'
+              curl -s -o /dev/null -w 'site health -> HTTP %{http_code}\n' https://voice.quantareon.com/health
+              exit 0
+            fi
+            sleep 30
+          done
+          exit 1
