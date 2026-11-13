@@ -111,8 +111,9 @@ try:
     def trial() -> dict:
         return run()
 
-    @app.function(image=image, secrets=[modal.Secret.from_name("quantareon-telepat-secrets")],
-                  timeout=3600, env={"CHITATEL": "gemini"})
+    @app.function(image=image, secrets=[modal.Secret.from_name("quantareon-telepat-secrets"),
+                                         modal.Secret.from_name("telepat-openrouter")],
+                  timeout=3600, env={"CHITATEL": "openrouter", "READER_MODEL": "google/gemini-3.6-flash"})
     def trial_gemini() -> dict:
         return run()
 
