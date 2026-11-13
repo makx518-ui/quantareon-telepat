@@ -14,7 +14,7 @@ permissions:
 jobs:
   snapshot:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 40
     env:
       MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
       MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
@@ -78,12 +78,12 @@ jobs:
         run: |
           modal container exec --no-pty "$CID" -- sh -c 'echo "BUILD_SHA=$TELEPAT_BUILD_SHA"; ls -la /root' | tee live-info.txt
           modal container exec --no-pty "$CID" -- sh -c \
-            'cd /root && tar czf /tmp/live.tgz --exclude=__pycache__ --exclude="*.pyc" $(ls -A /root | grep -vE "^(\.cache|\.local|\.config|\.npm|__pycache__)$") && tar tzf /tmp/live.tgz | wc -l && wc -c < /tmp/live.tgz' \
+            'cd /root && echo "--- big files (not copied, listed only):" && find . -path ./.cache -prune -o -type f -size +300k -print -exec ls -la {} \; ; find . -path ./.cache -prune -o -path "*/__pycache__" -prune -o -type f -size -300k \( -name "*.py" -o -name "*.md" -o -name "*.json" -o -name "*.txt" -o -name "*.toml" -o -name "*.js" -o -name "*.html" -o -name "*.yml" -o -name "*.yaml" -o -name "*.example" -o -name "*.css" -o -name "*.sh" \) -print > /tmp/list && tar czf /tmp/live.tgz -T /tmp/list && wc -l < /tmp/list && wc -c < /tmp/live.tgz' \
             | tee -a live-info.txt
           SIZE="$(tail -n1 live-info.txt | tr -dc 0-9)"
           echo "archive bytes: $SIZE"
           : > live-avatar-code.tgz
-          CHUNK=60000
+          CHUNK=4500
           OFF=0
           while [ "$OFF" -lt "$SIZE" ]; do
             modal container exec --no-pty "$CID" -- sh -c "tail -c +$((OFF+1)) /tmp/live.tgz | head -c $CHUNK | base64 -w0" \
