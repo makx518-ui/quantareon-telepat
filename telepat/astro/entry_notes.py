@@ -92,6 +92,7 @@ class EntryChart:
         self.notes = ""               # what Sonnet has written so far (whole sections only)
         self.started = time.time()
         self.cost = None
+        self.from_page = False         # the entry second came from the site (the day card's one)
         self._task: asyncio.Task | None = None
 
     # ── the knowledge given to the avatar on every turn
@@ -134,7 +135,9 @@ class EntryChart:
     async def _run(self, notify) -> None:
         try:
             self.state = "counting"
-            await notify("Считаю карту входа")
+            local = self.moment.astimezone(ZoneInfo(self.place.get("tz") or "Europe/Samara"))
+            await notify(f"Считаю карту входа: {local.strftime('%d.%m %H:%M:%S')}, {self.place.get('city') or '—'} · "
+                         + ("секунда входа с сайта" if self.from_page else "секунды входа нет — беру начало разговора"))
             data = await _engine(self.moment, self.place)
             self.asc, self.srok, self.days = data.get("asc", ""), data.get("srok", ""), data.get("dni") or []
             await notify(f"Карта входа посчитана: асцендент {self.asc}")
@@ -238,6 +241,7 @@ def chart_for(user_id: str | None, place: dict | None, entry_iso: str | None) ->
     if known and known.state != "failed":
         return known
     chart = EntryChart(moment, place)
+    chart.from_page = bool(entry_iso) and abs((moment - datetime.now(timezone.utc)).total_seconds()) > 1
     _CACHE[key] = chart
     return chart
 

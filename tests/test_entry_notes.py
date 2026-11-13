@@ -101,7 +101,7 @@ def test_run_flow_with_fake_engine_and_sonnet(monkeypatch):
     c = E.EntryChart(datetime(2026, 11, 13, 1, 18, tzinfo=timezone.utc), PLACE)
     asyncio.run(c._run(notify))
     assert c.state == "ready" and c.asc == "Весы 23" and len(c.days) == 31
-    assert told[0] == "Считаю карту входа" and "Весы 23" in told[1] and "$0.27" in told[-1]
+    assert told[0].startswith("Считаю карту входа: 13.11 05:18:00, Ижевск") and "Весы 23" in told[1] and "$0.27" in told[-1]
     assert "ФАКТ МАШИНЫ" in c.days_block("а завтра?", TODAY)
 
 

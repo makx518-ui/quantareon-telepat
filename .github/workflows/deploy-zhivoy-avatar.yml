@@ -1,0 +1,48 @@
+name: Deploy live avatar from zhivoy-avatar-13-11 (no secret sync)
+on:
+  push:
+    branches: [zhivoy-avatar-13-11]
+    paths: [".github/deploy-zhivoy-trigger"]
+permissions:
+  contents: read
+concurrency:
+  group: telepat-modal-deploy-v2
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+      LIVE_URL: https://makx518--quantareon-telepat-web.modal.run
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: zhivoy-avatar-13-11}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install "modal>=1.6,<2"
+      - name: Normalize Modal auth
+        shell: bash
+        run: |
+          CLEAN_ID="$(printf '%s' "$MODAL_TOKEN_ID" | grep -oE 'ak-[A-Za-z0-9]+' | head -n1)"
+          CLEAN_SECRET="$(printf '%s' "$MODAL_TOKEN_SECRET" | grep -oE 'as-[A-Za-z0-9]+' | head -n1)"
+          echo "::add-mask::$CLEAN_ID"; echo "::add-mask::$CLEAN_SECRET"
+          echo "MODAL_TOKEN_ID=$CLEAN_ID" >> "$GITHUB_ENV"
+          echo "MODAL_TOKEN_SECRET=$CLEAN_SECRET" >> "$GITHUB_ENV"
+      - name: Versions before (for rollback)
+        run: modal app history quantareon-telepat | head -8 || true
+      - name: Deploy (code only - secrets untouched)
+        env:
+          TELEPAT_BUILD_SHA: ${{ github.sha }}
+        run: python -m modal deploy deploy/modal_app.py
+      - name: Check the live server
+        shell: bash
+        run: |
+          for i in $(seq 1 20); do
+            curl -s -m 60 -o h.json "$LIVE_URL/health" || true
+            cat h.json; echo
+            grep -q "${GITHUB_SHA}" h.json && { echo "NEW BUILD IS LIVE"; exit 0; }
+            sleep 10
+          done
+          exit 1
