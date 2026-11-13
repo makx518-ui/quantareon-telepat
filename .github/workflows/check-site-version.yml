@@ -1,0 +1,24 @@
+name: Check live site avatar script version (read-only)
+on:
+  push:
+    branches: [zhivoy-avatar-13-11]
+    paths: [".github/workflows/check-site-version.yml"]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - shell: bash
+        run: |
+          for i in $(seq 1 20); do
+            v="$(curl -s -m 30 'https://quantareon.com/ru?nocache='$RANDOM | grep -o 'cabinet-avatar-live.js?v=[^"]*' | head -1)"
+            echo "try $i: $v"
+            if echo "$v" | grep -q vhod-20261113; then
+              curl -s -m 30 "https://quantareon.com/cabinet-avatar-live.js?v=vhod-20261113" | grep -c "quantareon_moment"
+              exit 0
+            fi
+            sleep 20
+          done
+          exit 1
