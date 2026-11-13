@@ -91,12 +91,22 @@ jobs:
           CHUNK=4500
           OFF=0
           while [ "$OFF" -lt "$SIZE" ]; do
-            modal container exec --no-pty "$CID" -- sh -c "tail -c +$((OFF+1)) /tmp/live.tgz | head -c $CHUNK | base64 -w0" \
-              | tr -d '\r\n ' | base64 -d >> live-avatar-code.tgz
+            WANT=$(( SIZE-OFF < CHUNK ? SIZE-OFF : CHUNK ))
+            for try in 1 2 3 4 5 6; do
+              modal container exec --no-pty "$CID" -- sh -c "tail -c +$((OFF+1)) /tmp/live.tgz | head -c $CHUNK | base64 -w0" \
+                | tr -d '\r\n ' | base64 -d > part.bin 2>/dev/null || true
+              [ "$(wc -c < part.bin)" = "$WANT" ] && break
+              echo "retry chunk at $OFF (try $try)"; sleep 2
+            done
+            [ "$(wc -c < part.bin)" = "$WANT" ]
+            cat part.bin >> live-avatar-code.tgz
             OFF=$((OFF+CHUNK))
-            echo "got $(wc -c < live-avatar-code.tgz) / $SIZE"
           done
-          test "$(wc -c < live-avatar-code.tgz)" = "$SIZE"
+          echo "got $(wc -c < live-avatar-code.tgz) / $SIZE"
+          REMOTE_SUM="$(modal container exec --no-pty "$CID" -- sh -c 'sha256sum /tmp/live.tgz' | tr -dc 'a-f0-9 ' | cut -d' ' -f1)"
+          LOCAL_SUM="$(sha256sum live-avatar-code.tgz | cut -d' ' -f1)"
+          echo "sha remote $REMOTE_SUM local $LOCAL_SUM"
+          test "$REMOTE_SUM" = "$LOCAL_SUM"
           tar tzf live-avatar-code.tgz > file-list.txt
           echo "files: $(wc -l < file-list.txt)"
           cat file-list.txt
