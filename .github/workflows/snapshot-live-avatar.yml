@@ -9,7 +9,7 @@ on:
       - ".github/workflows/snapshot-live-avatar.yml"
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   snapshot:
@@ -20,6 +20,11 @@ jobs:
       MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
       LIVE_URL: https://makx518--quantareon-telepat-web.modal.run
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: zhivoy-avatar-13-11
+          path: repo
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -95,6 +100,20 @@ jobs:
           tar tzf live-avatar-code.tgz > file-list.txt
           echo "files: $(wc -l < file-list.txt)"
           cat file-list.txt
+
+      - name: Put the live code into this branch
+        shell: bash
+        run: |
+          cd repo
+          rm -rf telepat deploy
+          tar xzf ../live-avatar-code.tgz
+          mkdir -p .live-snapshot
+          cp ../live-info.txt ../file-list.txt ../health.json .live-snapshot/
+          git config user.name "github-actions[bot]"
+          git config user.email "41898+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Live avatar code as running on Modal (build e2a465c), snapshot 13.11" || echo "nothing to commit"
+          git push origin HEAD:zhivoy-avatar-13-11
 
       - uses: actions/upload-artifact@v4
         with:
