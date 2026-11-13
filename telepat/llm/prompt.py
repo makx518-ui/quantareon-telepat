@@ -27,7 +27,7 @@ def build_context_payload(
         "psychology": context.psychology,
         "response_style": {k: v for k, v in (context.response_style or {}).items()
                            if k not in ("talk_summary", "talk_started_at", "past_summary", "place",
-                                        "weather_here", "found", "known")},
+                                        "weather_here", "found", "known", "astro_notes", "astro_days")},
         "user_memory": context.user_memory,
         "astrofractal_summary": context.astro_summary,
         "current_message": context.current_message,
@@ -317,6 +317,11 @@ def build_chat_messages(context: ContextPacket) -> list[dict[str, str]]:
     messages: list[dict[str, str]] = [
         {"role": "system", "content": system_prompt(context)}
     ]
+    # 13.11 (owner): the entry chart - Sonnet's working notes on the second he entered the site. Right after
+    # the description, so it stays one cached prefix for the whole talk (openrouter._cached marks it too)
+    notes = (context.response_style or {}).get("astro_notes")
+    if notes:
+        messages.append({"role": "system", "content": str(notes)})
 
     # 09.11 (owner): a long talk keeps its thread - what was said before the last lines, in short
     summary = (context.response_style or {}).get("talk_summary")
@@ -439,6 +444,8 @@ def build_chat_messages(context: ContextPacket) -> list[dict[str, str]]:
                     + " по запросу «" + str(found.get("query"))[:200] + "», но надёжного ничего не пришло "
                     "(возможно, город или запрос не распознались). Скажи об этом коротко и честно, без выдумок, "
                     "и предложи уточнить.")})
+        if style.get("astro_days"):            # 13.11: the machine's days he is asking about (entry chart)
+            messages.append({"role": "system", "content": str(style["astro_days"])})
         if style.get("proactive"):
             messages.append({"role": "system", "content": (
                 "Он сейчас молчит — ты продолжаешь разговор сам, потому что пришли сведения. Не отвечай на «…», "

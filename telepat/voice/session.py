@@ -197,8 +197,13 @@ class VoiceSession:
         browser_vad: bool = False,
         owner: bool = False,
         place: dict | None = None,
+        entry_iso: str | None = None,
     ) -> None:
         self.websocket = websocket
+        # 13.11 (owner): the chart of the second he entered the site - read by Sonnet in the background,
+        # kept by the avatar as quiet knowledge (telepat/astro/entry_notes.py)
+        self.entry_iso = entry_iso
+        self._entry = None
         # 12.11 (owner): where the visitor is (the site's wheel: city, coordinates, time zone) - for the
         # avatar's sense of the world: his local time, the weather there, «здесь» for the tools
         self.place = place or None
@@ -555,6 +560,7 @@ class VoiceSession:
                 async def know_weather() -> None:
                     self._weather_here = await world.here_now(self._here())
                 self._weather_task = asyncio.create_task(know_weather())
+            self._start_entry_chart()
             await self._say_fixed(text, self._turn_language())
             # 09.11 (owner): while he hears the greeting, Sonnet reads (and caches) its description
             # 12.11: only when the owner's switch is on Sonnet
@@ -905,6 +911,36 @@ class VoiceSession:
             return requested
 
         return self.stt.detected_language or "ru"
+
+    def _start_entry_chart(self) -> None:
+        """13.11 (owner): he appeared - the machine counts the chart of his entry second and Sonnet (high) reads
+        it in the background; the board shows each step. One visitor, one day - one reading."""
+        from telepat.astro import entry_notes
+        if self._entry is not None or self.audio_mode != "pcm" or not entry_notes.enabled():
+            return
+        self._entry = entry_notes.chart_for(self.user_id, self._here(), self.entry_iso)
+        if self._entry is None:
+            return
+        if self._entry.state in ("ready", "reading", "counting"):
+            self._trace("entry chart already at hand", self._entry.state)
+            return
+
+        async def tell(text: str) -> None:
+            self._trace("entry chart", text)
+            await self._send_quiet({"type": "tool", "text": text})
+        self._entry.start(tell)
+
+    def _entry_meta(self, transcript: str) -> dict:
+        if self._entry is None:
+            return {}
+        out = {}
+        block = self._entry.prompt_block()
+        if block:
+            out["astro_notes"] = block
+        days = self._entry.days_block(transcript) if self._entry.days else ""
+        if days:
+            out["astro_days"] = days
+        return out
 
     def _here(self) -> dict | None:
         """Where he is: the site's wheel; for Влад without it - Izhevsk (the sky's home too)."""
@@ -1263,6 +1299,7 @@ class VoiceSession:
                                           **({"known": known} if known else {}),
                                           **({"place": self.place} if self.place else {}),
                                           **({"weather_here": self._weather_here} if self._weather_here else {}),
+                                          **self._entry_meta(transcript),
                                           **({"proactive": True} if proactive else {})}),
                     meta)
                 try:

@@ -1,0 +1,299 @@
+"""13.11 (owner): the avatar knows the visitor by the second he entered the site.
+
+The engine's machine (voice.quantareon.com /api/avatar/vhod) builds the chart of the entry second - the same
+root as the site's day card and period horoscopes - and gives:
+  polka - the Astro-Fractal shelf of that chart (as the reader of the day card gets it),
+  srok  - a short 30-day unfolding from the root (Moon and Sun through the houses, lunations, key days),
+  dni   - the machine's day-by-day layout for 31 days.
+Sonnet 5.5 at reasoning «high» reads the whole shelf by the engine's own reading rules (astro/method/, copied
+from the engine) and writes working notes for the avatar - no literature, only sense, in six sections. The
+notes come in section by section while he writes; the avatar keeps them as quiet knowledge, never as a topic.
+
+Only the live avatar (a talk that really began) asks for it; one visitor and one day = one reading (cached).
+Switch off: TELEPAT_ASTRO_NOTES=0.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import re
+import time
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import httpx
+
+from telepat.config.prompt_loader import load_prompt
+
+logger = logging.getLogger(__name__)
+
+ENGINE_URL = os.getenv("TELEPAT_ENGINE_URL", "https://voice.quantareon.com").rstrip("/")
+NOTES_MODEL = os.getenv("TELEPAT_ASTRO_NOTES_MODEL", "anthropic/claude-sonnet-5.5")
+NOTES_EFFORT = os.getenv("TELEPAT_ASTRO_NOTES_EFFORT", "high")
+NOTES_MAX_TOKENS = int(os.getenv("TELEPAT_ASTRO_NOTES_MAX_TOKENS", "24000"))
+OPENROUTER = "https://openrouter.ai/api/v1/chat/completions"
+_METHOD_DIR = Path(__file__).resolve().parent / "method"
+_SECTIONS = ("СУТЬ", "СФЕРЫ", "КЛЮЧЕВЫЕ ТОЧКИ И СВЯЗИ", "СЕГОДНЯ ПО ЧАСАМ", "ЗАЦЕПКИ НА НЕДЕЛЮ И МЕСЯЦ",
+             "ЕСЛИ РАЗГОВОР ПОЙДЁТ О")
+
+# one visitor, one day -> one reading (the container keeps it while it lives; the engine caches the machine too)
+_CACHE: dict[tuple[str, str], "EntryChart"] = {}
+_CACHE_SECONDS = 26 * 3600
+
+
+def enabled() -> bool:
+    return os.getenv("TELEPAT_ASTRO_NOTES", "1") != "0" and bool(os.getenv("OPENROUTER_API_KEY", "").strip())
+
+
+def _method_system() -> str:
+    """The engine reader's own system (chitatel._система(натал=True)): core + full method + natal rules + facts."""
+    def read(name: str) -> str:
+        return (_METHOD_DIR / name).read_text(encoding="utf-8")
+    return (read("PROMPT_CORE.md") + "\n\n═══ ПОЛНАЯ МЕТОДОЛОГИЯ ═══\n" + read("METODOLOGIYA_II.md")
+            + "\n\n" + read("NATAL_READING.md") + "\n\n" + read("MACHINE_FACTS.md"))
+
+
+def entry_moment(entry_iso: str | None, now: datetime | None = None) -> datetime:
+    """The second he entered the site (sent by the page); without it - the moment the talk began."""
+    now = now or datetime.now(timezone.utc)
+    if entry_iso:
+        try:
+            m = datetime.fromisoformat(str(entry_iso).replace("Z", "+00:00"))
+            if m.tzinfo is not None:
+                m = m.astimezone(timezone.utc)
+                if now - timedelta(hours=25) <= m <= now + timedelta(minutes=5):
+                    return m.replace(microsecond=0)
+        except ValueError:
+            pass
+    return now.replace(microsecond=0)
+
+
+class EntryChart:
+    """The entry chart of one visitor: the machine's data and Sonnet's notes as they come."""
+
+    def __init__(self, moment: datetime, place: dict) -> None:
+        self.moment = moment
+        self.place = place
+        self.state = "new"            # new -> counting -> reading -> ready | failed
+        self.asc = ""
+        self.srok = ""
+        self.days: list[dict] = []
+        self.notes = ""               # what Sonnet has written so far (whole sections only)
+        self.started = time.time()
+        self.cost = None
+        self._task: asyncio.Task | None = None
+
+    # ── the knowledge given to the avatar on every turn
+    def prompt_block(self) -> str:
+        if not self.notes and not self.srok:
+            return ""
+        local = self.moment.astimezone(ZoneInfo(self.place.get("tz") or "Europe/Samara"))
+        parts = [
+            "ЗНАНИЕ О СОБЕСЕДНИКЕ — тихое, для тебя одного. Это рабочие заметки по карте секунды, когда он "
+            f"вошёл на сайт ({local.strftime('%d.%m.%Y %H:%M')}, {self.place.get('city') or 'его город'}). "
+            "Это карта его состояния сейчас, а не биография.\n"
+            "Как пользоваться: говори обычным живым языком, как чуткий психолог — без астрологических слов "
+            "(дома, аспекты, планеты, градусы, карта), если он сам не спросил об астрологии. Сам разговор об "
+            "астрологии не заводи. Всё здесь — догадки: проверяй вопросом, не утверждай о его жизни, не пугай и "
+            "не предсказывай событий. Не пересказывай заметки — бери из них только то, что сейчас помогает "
+            "понять его и ответить точнее. Если он просит полный развёрнутый гороскоп или разбор — скажи, что "
+            "его можно заказать на сайте Квантареона, в разделе разборов.",
+        ]
+        if self.notes:
+            parts.append(self.notes + ("" if self.state == "ready" else "\n(заметки ещё дописываются)"))
+        if self.srok:
+            parts.append("ПЕРСПЕКТИВА НА 30 ДНЕЙ ОТ ЕГО ВХОДА (машина; даты и дома брать только отсюда):\n" + self.srok)
+        return "\n\n".join(parts)
+
+    def days_block(self, text: str, today: date | None = None) -> str:
+        """The machine's days he asked about (tomorrow, this week, the 20th, Friday...)."""
+        chosen = pick_days(text, self.days, today or datetime.now(
+            ZoneInfo(self.place.get("tz") or "Europe/Samara")).date())
+        if not chosen:
+            return ""
+        return ("ДНИ, О КОТОРЫХ ОН СПРАШИВАЕТ (машина, от его входа; читай для себя, говори простыми словами):\n"
+                + "\n\n".join(_short_day(d["tekst"]) for d in chosen))
+
+    # ── the work
+    def start(self, notify) -> asyncio.Task:
+        if self._task is None:
+            self._task = asyncio.create_task(self._run(notify))
+        return self._task
+
+    async def _run(self, notify) -> None:
+        try:
+            self.state = "counting"
+            await notify("Считаю карту входа")
+            data = await _engine(self.moment, self.place)
+            self.asc, self.srok, self.days = data.get("asc", ""), data.get("srok", ""), data.get("dni") or []
+            await notify(f"Карта входа посчитана: асцендент {self.asc}")
+            self.state = "reading"
+            await self._read(data.get("polka", ""), notify)
+            self.state = "ready"
+            await notify("Сонет прочитал карту входа" + (f" · ${self.cost:.2f}" if self.cost else ""))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.state = "failed" if not self.notes else "ready"
+            logger.warning("Entry chart failed: %s: %s", type(exc).__name__, str(exc)[:200])
+            await notify("Карта входа: не удалось (" + type(exc).__name__ + ")")
+
+    async def _read(self, polka: str, notify) -> None:
+        body = {
+            "model": NOTES_MODEL,
+            "max_tokens": NOTES_MAX_TOKENS,
+            "temperature": 0.7,
+            "reasoning": {"effort": NOTES_EFFORT},
+            "usage": {"include": True},
+            "stream": True,
+            "messages": [
+                {"role": "system", "content": _method_system()},
+                {"role": "user", "content": "ПОЛНАЯ ПОЛОЧКА МАШИНЫ:\n\n" + polka + "\n\n" + load_prompt("astro_notes.md")},
+            ],
+        }
+        headers = {"Authorization": "Bearer " + os.environ["OPENROUTER_API_KEY"].strip(),
+                   "X-Title": "Quantareon avatar entry notes", "HTTP-Referer": "https://quantareon.com"}
+        text, told = "", 0
+        async with httpx.AsyncClient(timeout=httpx.Timeout(900.0, connect=10.0)) as client:
+            async with client.stream("POST", OPENROUTER, headers=headers, json=body) as response:
+                response.raise_for_status()
+                async for line in response.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    raw = line[5:].strip()
+                    if raw == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(raw)
+                    except json.JSONDecodeError:
+                        continue
+                    if chunk.get("usage"):
+                        self.cost = chunk["usage"].get("cost")
+                    for choice in chunk.get("choices") or []:
+                        piece = (choice.get("delta") or {}).get("content") or ""
+                        if piece:
+                            text += piece
+                    # a section is whole when the next heading has begun
+                    whole = _whole_sections(text)
+                    if whole and len(whole) > len(self.notes):
+                        self.notes = whole
+                        done = whole.count("\n## ") + (1 if whole.startswith("## ") else 0)
+                        if done > told:
+                            told = done
+                            await notify(f"Сонет читает карту: готово разделов {done} из {len(_SECTIONS)}")
+        self.notes = text.strip()
+        if not self.notes:
+            raise RuntimeError("Sonnet returned no notes")
+
+
+def _whole_sections(text: str) -> str:
+    cut = text.rfind("\n## ")
+    return text[:cut].strip() if cut > 0 else ""
+
+
+async def _engine(moment: datetime, place: dict) -> dict:
+    body = {"iso": moment.isoformat(), "lat": place.get("lat"), "lon": place.get("lon"),
+            "tz_name": place.get("tz") or "Europe/Samara", "mesto": place.get("city") or ""}
+    last = None
+    for attempt in range(2):
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=10.0)) as client:
+                r = await client.post(ENGINE_URL + "/api/avatar/vhod", json=body)
+            data = r.json()
+            if r.status_code == 200 and data.get("ok"):
+                return data
+            last = RuntimeError(f"engine HTTP {r.status_code}: {str(data.get('oshibka', ''))[:120]}")
+        except Exception as exc:          # the engine on Render may be waking up
+            last = exc
+        await asyncio.sleep(5)
+    raise last or RuntimeError("engine")
+
+
+def chart_for(user_id: str | None, place: dict | None, entry_iso: str | None) -> EntryChart | None:
+    """The visitor's entry chart for today - the cached one, or a new one (not started yet)."""
+    if not place or place.get("lat") is None or place.get("lon") is None:
+        return None
+    moment = entry_moment(entry_iso)
+    tz = place.get("tz") or "Europe/Samara"
+    try:
+        day = moment.astimezone(ZoneInfo(tz)).date().isoformat()
+    except Exception:
+        day = moment.date().isoformat()
+    key = (user_id or f"{place.get('lat')},{place.get('lon')}", day)
+    now = time.time()
+    for k in [k for k, c in _CACHE.items() if now - c.started > _CACHE_SECONDS]:
+        _CACHE.pop(k, None)
+    known = _CACHE.get(key)
+    if known and known.state != "failed":
+        return known
+    chart = EntryChart(moment, place)
+    _CACHE[key] = chart
+    return chart
+
+
+# ── the days he asks about
+_MONTHS = {"январ": 1, "феврал": 2, "март": 3, "апрел": 4, "ма": 5, "июн": 6, "июл": 7, "август": 8,
+           "сентябр": 9, "октябр": 10, "ноябр": 11, "декабр": 12}
+_WEEKDAYS = {"понедельник": 0, "вторник": 1, "сред": 2, "четверг": 3, "пятниц": 4, "суббот": 5, "воскресень": 6}
+_DAY_RU = re.compile(r"(\d{1,2})\s+(январ\w*|феврал\w*|март\w*|апрел\w*|ма[йя]\w*|июн\w*|июл\w*|август\w*|"
+                     r"сентябр\w*|октябр\w*|ноябр\w*|декабр\w*)")
+_MONTH_NAMES = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября",
+                "октября", "ноября", "декабря"]
+
+
+def _day_date(day: dict) -> date | None:
+    m = re.match(r"(\d{1,2}) ([а-я]+) (\d{4})", day.get("den", ""))
+    if not m or m.group(2) not in _MONTH_NAMES:
+        return None
+    return date(int(m.group(3)), _MONTH_NAMES.index(m.group(2)) + 1, int(m.group(1)))
+
+
+def pick_days(text: str, days: list[dict], today: date, limit: int = 7) -> list[dict]:
+    t = (text or "").lower().replace("ё", "е")
+    wanted: list[date] = []
+    if "послезавтра" in t:
+        wanted.append(today + timedelta(days=2))
+    elif "завтра" in t:
+        wanted.append(today + timedelta(days=1))
+    if "сегодня" in t or "этот день" in t:
+        wanted.append(today)
+    if re.search(r"следующ\w* недел|через неделю", t):           # \b: not «понедельник»
+        wanted += [today + timedelta(days=7 + i) for i in range(7)]
+    elif re.search(r"\bнедел|ближайш\w* дн|на днях", t):
+        wanted += [today + timedelta(days=i) for i in range(7)]
+    if "выходн" in t:
+        sat = today + timedelta(days=(5 - today.weekday()) % 7)
+        wanted += [sat, sat + timedelta(days=1)]
+    for stem, wd in _WEEKDAYS.items():
+        if re.search(r"\b(в|во|на|к)\s+" + stem, t):
+            wanted.append(today + timedelta(days=(wd - today.weekday()) % 7 or 7))
+    for m in _DAY_RU.finditer(t):
+        month = next(v for k, v in _MONTHS.items() if m.group(2).startswith(k))
+        year = today.year + (1 if month < today.month - 1 else 0)
+        try:
+            wanted.append(date(year, month, int(m.group(1))))
+        except ValueError:
+            pass
+    seen, out = set(), []
+    by_date = {d: day for day in days if (d := _day_date(day))}
+    for w in wanted:
+        if w in by_date and w not in seen:
+            seen.add(w)
+            out.append(by_date[w])
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _short_day(text: str) -> str:
+    """A day of the machine without the three-layer degree texts: the moon's house, the facts, the sense."""
+    keep = []
+    for line in text.splitlines():
+        s = line.strip()
+        if (s.startswith(("ДЕНЬ ", "Луна:", "▸ СМЫСЛ ДНЯ", "ФАКТ МАШИНЫ")) or s.startswith("⟦")):
+            keep.append(s[:400])
+    return "\n".join(keep)

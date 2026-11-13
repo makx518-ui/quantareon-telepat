@@ -378,5 +378,6 @@ async def voice_socket(websocket: WebSocket) -> None:
         browser_vad=(params.get("vad") or "").lower() == "browser",
         owner=(params.get("owner") or "") == "1",
         place=_voice_place(params),
+        entry_iso=(params.get("vhod") or "")[:40] or None,   # 13.11: the second he entered the site
     )
     await voice_session.run()

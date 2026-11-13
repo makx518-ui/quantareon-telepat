@@ -304,7 +304,8 @@ class Orchestrator:
             # 12.11 (owner): facts found on the internet in the background, and the avatar going on by itself
             if isinstance((request.metadata or {}).get("found"), list):
                 context.response_style["found"] = request.metadata["found"]
-            for key in ("place", "weather_here", "known"):   # 12.11 (owner): where he is, the weather there
+            for key in ("place", "weather_here", "known",    # 12.11 (owner): where he is, the weather there
+                        "astro_notes", "astro_days"):            # 13.11 (owner): the entry chart, quiet knowledge
                 if (request.metadata or {}).get(key):
                     context.response_style[key] = request.metadata[key]
             if (request.metadata or {}).get("proactive"):

@@ -42,11 +42,17 @@ def _no_upfront_thinking() -> dict:
 
 
 def _cached(messages: list[dict]) -> list[dict]:
-    """The avatar description (the first system message) is marked for the Anthropic cache."""
+    """The avatar description (the first system message) is marked for the Anthropic cache.
+    13.11: the entry-chart notes right after it are marked too - the same for the whole talk."""
+    def mark(m: dict) -> dict:
+        return {"role": "system", "content": [
+            {"type": "text", "text": m["content"], "cache_control": {"type": "ephemeral"}}]}
     if messages and messages[0].get("role") == "system" and isinstance(messages[0].get("content"), str):
-        messages = [{"role": "system", "content": [
-            {"type": "text", "text": messages[0]["content"], "cache_control": {"type": "ephemeral"}}]},
-            *messages[1:]]
+        rest = list(messages[1:])
+        if (rest and rest[0].get("role") == "system" and isinstance(rest[0].get("content"), str)
+                and rest[0]["content"].startswith("ЗНАНИЕ О СОБЕСЕДНИКЕ")):
+            rest[0] = mark(rest[0])
+        messages = [mark(messages[0]), *rest]
     return messages
 
 

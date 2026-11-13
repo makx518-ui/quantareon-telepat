@@ -1,0 +1,120 @@
+import asyncio
+from datetime import date, datetime, timedelta, timezone
+
+from telepat.astro import entry_notes as E
+from telepat.core.models import ContextPacket
+from telepat.llm.openrouter import _cached
+from telepat.llm.prompt import build_chat_messages
+
+PLACE = {"city": "Ижевск", "lat": 56.85, "lon": 53.21, "tz": "Europe/Samara", "country_code": "RU"}
+DAYS = [{"n": i + 1, "den": f"{d.day} {E._MONTH_NAMES[d.month - 1]} {d.year}",
+         "tekst": f"ДЕНЬ {i + 1} · x\n    Луна: в доме\n      градус (фон): длинный текст\n    ⟦{i}⟧ ФАКТ МАШИНЫ: событие"}
+        for i, d in enumerate(date(2026, 11, 13) + timedelta(days=k) for k in range(31))]
+TODAY = date(2026, 11, 13)          # a Friday
+
+
+def _dates(text):
+    return [E._day_date(d) for d in E.pick_days(text, DAYS, TODAY)]
+
+
+def test_pick_days_words():
+    assert _dates("а что завтра?") == [date(2026, 11, 14)]
+    assert _dates("послезавтра как?") == [date(2026, 11, 15)]
+    assert len(_dates("что меня ждёт на этой неделе")) == 7
+    assert _dates("на следующей неделе")[0] == date(2026, 11, 20)
+    assert _dates("а на выходных?") == [date(2026, 11, 14), date(2026, 11, 15)]
+    assert _dates("а в понедельник?") == [date(2026, 11, 16)]
+    assert _dates("что будет 25 ноября") == [date(2026, 11, 25)]
+    assert _dates("а 2 декабря?") == [date(2026, 12, 2)]
+    assert _dates("как дела") == []
+    assert _dates("в январе") == []              # outside the 31 machine days
+
+
+def test_short_day_drops_degree_layers():
+    short = E._short_day(DAYS[0]["tekst"])
+    assert "Луна:" in short and "ФАКТ МАШИНЫ" in short and "градус (фон)" not in short
+
+
+def test_entry_moment_window():
+    now = datetime(2026, 11, 13, 18, 0, tzinfo=timezone.utc)
+    assert E.entry_moment("2026-11-13T05:18:00+04:00", now) == datetime(2026, 11, 13, 1, 18, tzinfo=timezone.utc)
+    assert E.entry_moment("1987-05-10T12:00:00+04:00", now) == now        # old -> the talk's own moment
+    assert E.entry_moment("garbage", now) == now
+    assert E.entry_moment(None, now) == now
+
+
+def test_whole_sections_only():
+    assert E._whole_sections("## СУТЬ\nа\nб") == ""
+    assert E._whole_sections("## СУТЬ\nа\n## СФЕРЫ\n1.") == "## СУТЬ\nа"
+
+
+def test_cache_one_reading_per_visitor_and_day():
+    E._CACHE.clear()
+    a = E.chart_for("u1", PLACE, None)
+    b = E.chart_for("u1", PLACE, None)
+    assert a is b
+    assert E.chart_for("u1", {"city": "X"}, None) is None        # no coordinates - no chart
+    a.state = "failed"
+    assert E.chart_for("u1", PLACE, None) is not a                # a failed one is tried again
+
+
+def test_notes_go_right_after_description_and_are_cached():
+    ctx = ContextPacket(session_id="s", user_id="u", language="ru", current_message="привет",
+                        intent="casual_conversation",
+                        response_style={"spoken": True, "brain": "sonnet",
+                                        "astro_notes": "ЗНАНИЕ О СОБЕСЕДНИКЕ — тихое…\n## СУТЬ\nx",
+                                        "astro_days": "ДНИ, О КОТОРЫХ ОН СПРАШИВАЕТ: …"})
+    msgs = build_chat_messages(ctx)
+    assert msgs[1]["content"].startswith("ЗНАНИЕ О СОБЕСЕДНИКЕ")
+    assert any(m["content"].startswith("ДНИ, О КОТОРЫХ") for m in msgs[2:])
+    marked = _cached(msgs)
+    assert marked[0]["content"][0]["cache_control"] and marked[1]["content"][0]["cache_control"]
+    assert isinstance(marked[2]["content"], str)
+
+
+def test_prompt_block_rules_and_progress():
+    c = E.EntryChart(datetime(2026, 11, 13, 1, 18, tzinfo=timezone.utc), PLACE)
+    assert c.prompt_block() == ""
+    c.notes, c.state, c.srok = "## СУТЬ\nx", "reading", "срок"
+    block = c.prompt_block()
+    assert "13.11.2026 05:18" in block and "Ижевск" in block
+    assert "без астрологических слов" in block and "разделе разборов" in block
+    assert "ещё дописываются" in block and "ПЕРСПЕКТИВА НА 30 ДНЕЙ" in block
+
+
+def test_run_flow_with_fake_engine_and_sonnet(monkeypatch):
+    told = []
+
+    async def fake_engine(moment, place):
+        return {"ok": True, "asc": "Весы 23", "srok": "СРОК", "dni": DAYS, "polka": "ПОЛКА"}
+
+    async def fake_read(self, polka, notify):
+        assert polka == "ПОЛКА"
+        self.notes = "## СУТЬ\nx\n## СФЕРЫ\ny"
+        self.cost = 0.27
+
+    async def notify(t):
+        told.append(t)
+
+    monkeypatch.setattr(E, "_engine", fake_engine)
+    monkeypatch.setattr(E.EntryChart, "_read", fake_read)
+    c = E.EntryChart(datetime(2026, 11, 13, 1, 18, tzinfo=timezone.utc), PLACE)
+    asyncio.run(c._run(notify))
+    assert c.state == "ready" and c.asc == "Весы 23" and len(c.days) == 31
+    assert told[0] == "Считаю карту входа" and "Весы 23" in told[1] and "$0.27" in told[-1]
+    assert "ФАКТ МАШИНЫ" in c.days_block("а завтра?", TODAY)
+
+
+def test_run_flow_engine_down(monkeypatch):
+    told = []
+
+    async def broken(moment, place):
+        raise RuntimeError("engine HTTP 502")
+
+    async def notify(t):
+        told.append(t)
+
+    monkeypatch.setattr(E, "_engine", broken)
+    c = E.EntryChart(datetime(2026, 11, 13, 1, 18, tzinfo=timezone.utc), PLACE)
+    asyncio.run(c._run(notify))
+    assert c.state == "failed" and "не удалось" in told[-1] and c.prompt_block() == ""
