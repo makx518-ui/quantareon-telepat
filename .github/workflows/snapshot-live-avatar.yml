@@ -78,11 +78,23 @@ jobs:
         run: |
           modal container exec --no-pty "$CID" -- sh -c 'echo "BUILD_SHA=$TELEPAT_BUILD_SHA"; ls -la /root' | tee live-info.txt
           modal container exec --no-pty "$CID" -- sh -c \
-            'cd /root && tar czf /tmp/live.tgz --exclude=__pycache__ --exclude="*.pyc" $(ls -A /root | grep -vE "^\.(cache|local|config|npm)$") && base64 -w0 /tmp/live.tgz' \
-            > live.b64
-          base64 -d live.b64 > live-avatar-code.tgz
-          tar tzf live-avatar-code.tgz | head -400
-          echo "files: $(tar tzf live-avatar-code.tgz | wc -l)"
+            'cd /root && tar czf /tmp/live.tgz --exclude=__pycache__ --exclude="*.pyc" $(ls -A /root | grep -vE "^(\.cache|\.local|\.config|\.npm|__pycache__)$") && tar tzf /tmp/live.tgz | wc -l && wc -c < /tmp/live.tgz' \
+            | tee -a live-info.txt
+          SIZE="$(tail -n1 live-info.txt | tr -dc 0-9)"
+          echo "archive bytes: $SIZE"
+          : > live-avatar-code.tgz
+          CHUNK=60000
+          OFF=0
+          while [ "$OFF" -lt "$SIZE" ]; do
+            modal container exec --no-pty "$CID" -- sh -c "tail -c +$((OFF+1)) /tmp/live.tgz | head -c $CHUNK | base64 -w0" \
+              | tr -d '\r\n ' | base64 -d >> live-avatar-code.tgz
+            OFF=$((OFF+CHUNK))
+            echo "got $(wc -c < live-avatar-code.tgz) / $SIZE"
+          done
+          test "$(wc -c < live-avatar-code.tgz)" = "$SIZE"
+          tar tzf live-avatar-code.tgz > file-list.txt
+          echo "files: $(wc -l < file-list.txt)"
+          cat file-list.txt
 
       - uses: actions/upload-artifact@v4
         with:
@@ -90,5 +102,6 @@ jobs:
           path: |
             live-avatar-code.tgz
             live-info.txt
+            file-list.txt
             health.json
           retention-days: 30
