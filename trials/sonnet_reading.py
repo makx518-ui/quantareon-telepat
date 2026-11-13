@@ -89,6 +89,7 @@ def run() -> dict:
     out["notes_seconds"] = round(time.time() - t0, 1)
     out["notes_text"] = b
     out["polka_chars"] = len(polka)
+    out["spent_usd_gemini"] = round(Ч._ПОТРАЧЕНО.get("$", 0.0), 4)
     return out
 
 
@@ -110,16 +111,24 @@ try:
     def trial() -> dict:
         return run()
 
+    @app.function(image=image, secrets=[modal.Secret.from_name("quantareon-telepat-secrets")],
+                  timeout=3600, env={"CHITATEL": "gemini"})
+    def trial_gemini() -> dict:
+        return run()
+
     @app.local_entrypoint()
     def main() -> None:
-        r = trial.remote()
-        os.makedirs("trials/out", exist_ok=True)
-        open("trials/out/A-polnyy-natal-sonnet.md", "w").write(r["full_text"])
-        open("trials/out/A-gologramma.md", "w").write(r["full_hologram"])
-        open("trials/out/B-zametki-dlya-avatara.md", "w").write(r["notes_text"])
+        gem = os.environ.get("TRIAL_READER") == "gemini"
+        r = (trial_gemini if gem else trial).remote()
+        d = "trials/out-gemini" if gem else "trials/out"
+        tag = "gemini" if gem else "sonnet"
+        os.makedirs(d, exist_ok=True)
+        open(f"{d}/A-polnyy-natal-{tag}.md", "w").write(r["full_text"])
+        open(f"{d}/A-gologramma.md", "w").write(r["full_hologram"])
+        open(f"{d}/B-zametki-dlya-avatara.md", "w").write(r["notes_text"])
         meta = {k: v for k, v in r.items() if not k.endswith("_text") and k != "full_hologram"}
         meta.update(full_chars=len(r["full_text"]), notes_chars=len(r["notes_text"]))
-        open("trials/out/meta.json", "w").write(json.dumps(meta, ensure_ascii=False, indent=1))
+        open(f"{d}/meta.json", "w").write(json.dumps(meta, ensure_ascii=False, indent=1))
         print(json.dumps(meta, ensure_ascii=False))
 except ImportError:
     pass
