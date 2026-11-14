@@ -1,0 +1,28 @@
+name: Ghost voice check (speech recognition)
+on:
+  push:
+    branches: [ghost-voice]
+    paths: ["ghost-voice/check-run.txt"]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download the recordings
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh run download "$(head -1 ghost-voice/check-run.txt)" -R "${{ github.repository }}" -n ghost-voice-raw -D raw
+      - name: Put the recordings on branch ghost-voice-audio (FLAC)
+        run: |
+          sudo apt-get -qq update && sudo apt-get -qq install -y flac ffmpeg >/dev/null
+          mkdir audio && for f in raw/*.wav; do flac -s -8 "$f" -o "audio/$(basename "${f%.wav}").flac"; done
+          cd audio && git init -q -b ghost-voice-audio && git config user.name ghost-voice-bot && git config user.email ghost-voice-bot@users.noreply.github.com
+          git add . && git commit -qm "raw Pavel recordings, run $(head -1 ../ghost-voice/check-run.txt)"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" ghost-voice-audio
+      - run: pip install -q faster-whisper
+      - run: cp ghost-voice/extra/*.mp3 raw/ && python3 ghost-voice/tools/transcribe.py raw
+      - uses: actions/upload-artifact@v4
+        with: { name: transcripts, path: transcripts.json, retention-days: 14 }

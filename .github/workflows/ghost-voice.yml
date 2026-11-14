@@ -1,0 +1,27 @@
+name: Ghost voice (Microsoft Pavel)
+on:
+  push:
+    branches: [ghost-voice]
+    paths: ["ghost-voice/texts.json", "ghost-voice/pavel.ps1", ".github/workflows/ghost-voice.yml"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  voice:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Speak with Pavel
+        shell: powershell
+        run: ./ghost-voice/pavel.ps1
+      - name: Keep the recordings as a download
+        uses: actions/upload-artifact@v4
+        with:
+          name: ghost-voice-raw
+          path: ghost-voice/raw/
+          retention-days: 14
