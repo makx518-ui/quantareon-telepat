@@ -4,7 +4,7 @@ name: Snapshot live avatar code (read-only)
 # функция web), и отдаёт его архивом. Ничего не выкладывает и не меняет.
 on:
   push:
-    branches: [zhivoy-avatar-13-11]
+    branches: [snapshot-v147]
     paths:
       - ".github/workflows/snapshot-live-avatar.yml"
 
@@ -22,7 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: zhivoy-avatar-13-11
+          ref: snapshot-v147
           path: repo
 
       - uses: actions/setup-python@v5
@@ -122,8 +122,8 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898+github-actions[bot]@users.noreply.github.com"
           git add -A
-          git commit -m "Live avatar code as running on Modal (build e2a465c), snapshot 13.11" || echo "nothing to commit"
-          git push origin HEAD:zhivoy-avatar-13-11
+          git commit -m "Live avatar code as running on Modal (v147, build 5b88e6c), snapshot 14.11" || echo "nothing to commit"
+          git push origin HEAD:snapshot-v147
 
       - uses: actions/upload-artifact@v4
         with:
