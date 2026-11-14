@@ -233,7 +233,8 @@ class EntryChart:
             if self.state == "ready":
                 await notify("Карта входа: уже готова (Сонет прочитал)" + (f" · ${self.cost:.2f}" if self.cost else ""))
                 return
-            await notify(f"Карта входа: Сонет пишет, готово {self.done} из {len(_SECTIONS)}")
+            await notify("Карта входа: " + ("машина ещё считает" if self.state in ("new", "counting")
+                                            else f"Сонет пишет, готово {self.done} из {len(_SECTIONS)}"))
         until = time.time() + 20 * 60
         while time.time() < until:
             snap = await _snap_get(self.key)
@@ -548,7 +549,7 @@ def pick_days(text: str, days: list[dict], today: date, limit: int = 7) -> list[
             pass
     seen, out = set(), []
     by_date = {d: day for day in days if (d := _day_date(day))}
-    for w in wanted:
+    for w in sorted(set(wanted)):                       # in the order of the calendar
         if w in by_date and w not in seen:
             seen.add(w)
             out.append(by_date[w])
@@ -563,5 +564,5 @@ def _short_day(text: str) -> str:
     for line in text.splitlines():
         s = line.strip()
         if (s.startswith(("ДЕНЬ ", "Луна:", "▸ СМЫСЛ ДНЯ", "ФАКТ МАШИНЫ")) or s.startswith("⟦")):
-            keep.append(s[:400])
+            keep.append(s if len(s) <= 700 else s[:700].rsplit(" ", 1)[0] + "…")   # never cut a word in half
     return "\n".join(keep)
