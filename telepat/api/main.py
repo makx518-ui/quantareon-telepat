@@ -4,7 +4,7 @@ import os
 
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Request, WebSocket
+from fastapi import FastAPI, Header, HTTPException, Request, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -41,6 +41,7 @@ from telepat.security.rate_limit import (
 )
 from telepat.voice.session import VoiceSession
 from telepat.avatar import anam
+from telepat.core import door
 
 
 @asynccontextmanager
@@ -183,7 +184,9 @@ async def session_bootstrap(
 
 
 @app.post("/chat", response_model=ChatResponse)
-async def chat(request: ChatRequest) -> ChatResponse:
+async def chat(request: ChatRequest, x_telepat_pass: str | None = Header(default=None)) -> ChatResponse:
+    if door.locked() and not door.check(x_telepat_pass):          # 14.11: the server's own lock
+        raise HTTPException(status_code=403, detail="pass_required")
     identity = request.user_id or request.session_id or "anonymous-chat"
     if not rate_limiter.allow(
         "chat",
@@ -221,6 +224,11 @@ async def anam_session(request: Request) -> dict:
     look = notes = expressivity = None
     try:
         body = await request.json()
+    except Exception:
+        body = None
+    if door.locked() and not door.check(body.get("pass") if isinstance(body, dict) else None):
+        raise HTTPException(status_code=403, detail="pass_required")      # 14.11: no pass - no face
+    try:
         if isinstance(body, dict) and isinstance(body.get("look"), str):
             look = body["look"][:20]
         if isinstance(body, dict) and body.get("notes") == "calm":      # 13.11: the calm-face experiment
@@ -247,6 +255,22 @@ async def anam_usage(request: Request) -> dict:
         return await anam.usage_this_month()
     except Exception as exc:
         raise HTTPException(status_code=502, detail="avatar_usage_unavailable") from exc
+
+
+class AvatarPassRequest(BaseModel):
+    key: str
+
+
+@app.post("/avatar/pass")
+async def avatar_pass(body: AvatarPassRequest, request: Request) -> dict:
+    """14.11 (owner): his page shows the admin key once and gets a pass for the face and the voice."""
+    from telepat.core import avatar_brain
+    identity = request.client.host if request.client else "anonymous-avatar"
+    if not rate_limiter.allow("avatar_pass", identity, limit=voice_connect_limit()):
+        raise HTTPException(status_code=429, detail="avatar_rate_limited", headers={"Retry-After": "60"})
+    if not await avatar_brain.is_owner_key(body.key):
+        raise HTTPException(status_code=403, detail="owner_key_required")
+    return {"pass": door.issue("owner"), "seconds": door.PASS_SECONDS}
 
 
 class AvatarBrainRequest(BaseModel):
@@ -302,8 +326,11 @@ async def ghost_set(body: GhostSwitchRequest, request: Request) -> dict:
 @app.post("/session/astro", response_model=AstroSessionResponse)
 async def prepare_astro_session(
     request: AstroSessionRequest,
+    x_telepat_pass: str | None = Header(default=None),
 ) -> AstroSessionResponse:
     """Precompute Astrofractal context once while the greeting can play."""
+    if door.locked() and not door.check(x_telepat_pass):          # 14.11: the server's own lock
+        raise HTTPException(status_code=403, detail="pass_required")
     identity = request.user_id or request.session_id or "anonymous-astro"
     if not rate_limiter.allow(
         "astro",
@@ -402,6 +429,16 @@ async def voice_socket(websocket: WebSocket) -> None:
         )
         return
 
+    owner = (params.get("owner") or "") == "1"
+    if door.locked():                     # 14.11: the server's own lock - the «owner=1» mark alone is not enough
+        who = door.check(params.get("pass"))
+        if who is None:
+            await websocket.accept()
+            await websocket.send_json({"type": "error", "stage": "pass", "message": "pass_required"})
+            await websocket.close(code=1008, reason="pass required")
+            return
+        owner = who == "owner"
+
     voice_session = VoiceSession(
         websocket,
         user_id=params.get("user_id") or None,
@@ -409,7 +446,7 @@ async def voice_socket(websocket: WebSocket) -> None:
         language=params.get("language") or "ru",
         audio_mode=params.get("audio"),
         browser_vad=(params.get("vad") or "").lower() == "browser",
-        owner=(params.get("owner") or "") == "1",
+        owner=owner,
         place=_voice_place(params),
         entry_iso=(params.get("vhod") or "")[:40] or None,   # 13.11: the second he entered the site
         entry_at=_entry_point(params),                         # 13.11: where the day card was built

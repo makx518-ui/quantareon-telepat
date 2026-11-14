@@ -27,7 +27,7 @@ assets_volume = modal.Volume.from_name(
 
 cpu_image = (
     modal.Image.debian_slim(python_version="3.12")
-    .env({"TELEPAT_BUILD_SHA": build_sha})
+    .env({"TELEPAT_BUILD_SHA": build_sha, "TELEPAT_LOCK": "1"})   # 14.11: the server's own lock (telepat/core/door.py)
     .uv_pip_install(
         "fastapi>=0.115,<1",
         "pydantic>=2.8,<3",
