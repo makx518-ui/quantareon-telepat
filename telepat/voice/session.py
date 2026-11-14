@@ -1008,9 +1008,9 @@ class VoiceSession:
         if self._entry is None:
             if self.audio_mode == "pcm" and (self.owner or self.talk_until is not None):
                 from telepat.astro import entry_notes
-                return {"astro_notes": entry_notes.no_chart_block()}
+                return {"astro_now": entry_notes.no_chart_block()}
             return {}
-        out = {}
+        out = {"astro_now": self._entry.live_line()}
         block = self._entry.prompt_block(owner=self.owner)
         if block:
             out["astro_notes"] = block

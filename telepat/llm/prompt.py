@@ -27,7 +27,7 @@ def build_context_payload(
         "psychology": context.psychology,
         "response_style": {k: v for k, v in (context.response_style or {}).items()
                            if k not in ("talk_summary", "talk_started_at", "past_summary", "place",
-                                        "weather_here", "found", "known", "astro_notes", "astro_days")},
+                                        "weather_here", "found", "known", "astro_notes", "astro_days", "astro_now")},
         "user_memory": context.user_memory,
         "astrofractal_summary": context.astro_summary,
         "current_message": context.current_message,
@@ -446,6 +446,8 @@ def build_chat_messages(context: ContextPacket) -> list[dict[str, str]]:
                     "и предложи уточнить.")})
         if style.get("astro_days"):            # 13.11: the machine's days he is asking about (entry chart)
             messages.append({"role": "system", "content": str(style["astro_days"])})
+        if style.get("astro_now"):             # 14.11: where the entry chart is right now - close to his words
+            messages.append({"role": "system", "content": str(style["astro_now"])})
         if style.get("proactive"):
             messages.append({"role": "system", "content": (
                 "Он сейчас молчит — ты продолжаешь разговор сам, потому что пришли сведения. Не отвечай на «…», "

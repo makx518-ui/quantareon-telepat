@@ -75,10 +75,10 @@ def test_notes_go_right_after_description_and_are_cached():
 def test_prompt_block_rules_and_progress():
     c = E.EntryChart(datetime(2026, 11, 13, 1, 18, tzinfo=timezone.utc), PLACE)
     first = c.prompt_block()
-    assert "машина считает карту входа" in first and "ЗНАНИЕ О СОБЕСЕДНИКЕ" not in first
+    assert "машина ещё считает" in c.live_line() and "ЗНАНИЕ О СОБЕСЕДНИКЕ" not in first
     assert "окно этапов" not in first                                 # a visitor hears nothing of the window
     c.state = "reading"
-    assert "готово 0 из 6" in c.prompt_block(owner=True)
+    assert "ни одного раздела ещё нет" in c.live_line()
     c.notes, c.state, c.srok = "## СУТЬ\nx", "reading", "срок"
     block = c.prompt_block()
     assert "13.11.2026 05:18" in block and "Ижевск" in block
@@ -91,11 +91,11 @@ def test_stage_tells_the_truth_and_forbids_inventions():
     c = E.EntryChart(datetime(2026, 11, 13, 1, 18, tzinfo=timezone.utc), PLACE)
     c.notes, c.state, c.done = "## СУТЬ\nx\n## СФЕРЫ\ny", "reading", 2
     block = c.prompt_block(owner=True)
-    assert "Сейчас: Сонет пишет заметки" in block and "готово 2 из 6" in block
+    assert "Сонет пишет заметки" in c.live_line() and "готово 2 из 6" in c.live_line()
     assert "окно этапов" in block and "Сонет прочитал карту входа" in block
     assert "ни колёс, ни картинок" in block and "дни до входа" in block
     c.state = "ready"
-    assert "Сейчас: всё готово" in c.prompt_block(owner=True)
+    assert "Сонет прочитал все 6 разделов" in c.live_line()
 
 
 def test_run_flow_with_fake_engine_and_sonnet(monkeypatch):
@@ -135,7 +135,7 @@ def test_run_flow_engine_down(monkeypatch):
     asyncio.run(c._run(notify))
     assert c.state == "failed" and "не удалось" in told[-1]
     block = c.prompt_block(owner=True)
-    assert "Сейчас: не удалось" in block and "ЗНАНИЕ О СОБЕСЕДНИКЕ" not in block
+    assert "не удалось" in c.live_line() and "ЗНАНИЕ О СОБЕСЕДНИКЕ" not in block
 
 
 def test_only_owner_or_server_confirmed_payment():
@@ -163,3 +163,32 @@ def test_finished_chart_is_kept_after_the_server_sleeps():
     E._CACHE.clear()                                  # the container went to sleep
     v = asyncio.run(E.owner_view())
     assert v and v[0]["zametki"] == "## СУТЬ\nx"
+
+
+def test_live_line_says_exactly_what_is_ready():
+    """14.11 (owner's test): «Сонет дочитал все шесть разделов» at 0 of 6 - the line right before his words."""
+    c = E.EntryChart(datetime(2026, 11, 14, 3, 51, tzinfo=timezone.utc), PLACE)
+    c.state = "counting"
+    assert "машина ещё считает" in c.live_line()
+    c.state, c.srok = "reading", "срок"
+    assert "ни одного раздела ещё нет" in c.live_line() and "Полной картины у тебя НЕТ" in c.live_line()
+    c.notes = "## СУТЬ\nx\n## СФЕРЫ\ny"
+    line = c.live_line()
+    assert "готово 2 из 6" in line and "готовы разделы: СУТЬ, СФЕРЫ" in line and "ещё нет: КЛЮЧЕВЫЕ" in line
+    assert "прошлых разговорах — устарело" in line
+    c.state = "ready"
+    assert "Сонет прочитал все 6 разделов" in c.live_line()
+    assert "Сейчас:" not in c.prompt_block(owner=True)             # the big block stays the same (cached)
+
+
+def test_live_line_goes_last_near_his_words():
+    ctx = ContextPacket(session_id="s", user_id="u", language="ru", current_message="карта готова?",
+                        intent="casual_conversation",
+                        response_style={"spoken": True, "brain": "qwen", "astro_notes": "ЗНАНИЕ…",
+                                        "astro_now": "КАРТА ВХОДА СЕЙЧАС: готово 1 из 6"})
+    try:
+        msgs = build_chat_messages(ctx)
+    except ModuleNotFoundError:                       # the sky library is not in this sandbox
+        return
+    i = next(k for k, m in enumerate(msgs) if m["content"].startswith("КАРТА ВХОДА СЕЙЧАС"))
+    assert i > 2
