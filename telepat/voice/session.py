@@ -967,7 +967,14 @@ class VoiceSession:
         Who gets it: the owner's page at the greeting (tests); a visitor ONLY after the server confirmed the
         payment - the payment flow (later) calls self.on_paid(); a browser message never starts it."""
         from telepat.astro import entry_notes
-        if self._entry is not None or self.audio_mode != "pcm" or not entry_notes.enabled():
+
+        def board(text: str) -> None:            # 14.11 (owner): the board always says whether there is a chart
+            if self.owner or paid:
+                asyncio.create_task(self._send_quiet({"type": "tool", "text": "Карта входа: " + text}))
+        if self._entry is not None or self.audio_mode != "pcm":
+            return
+        if not entry_notes.enabled():
+            board("нет — выключена на сервере (нет ключа OpenRouter или TELEPAT_ASTRO_NOTES=0)")
             return
         if not entry_notes.allowed(owner=self.owner, paid=paid):
             return
@@ -977,13 +984,14 @@ class VoiceSession:
             where.setdefault("tz", "Europe/Samara")
         self._entry = entry_notes.chart_for(self.user_id, where or None, self.entry_iso)
         if self._entry is None:
+            board("нет — не известно, где ты (колесо на сайте не дало города и координат)")
             return
         if self._entry.state in ("ready", "reading", "counting"):
             self._trace("entry chart already at hand", self._entry.state)
             # 14.11 (owner): «на табло про карту ничего не было» - the board says it too
             words = {"ready": "уже готова с прошлого захода (Сонет прочитал)", "reading": "Сонет ещё пишет заметки",
                      "counting": "машина ещё считает"}[self._entry.state]
-            asyncio.create_task(self._send_quiet({"type": "tool", "text": "Карта входа: " + words}))
+            board(words + (f" · ${self._entry.cost:.2f}" if self._entry.cost else ""))
             return
 
         async def tell(text: str) -> None:

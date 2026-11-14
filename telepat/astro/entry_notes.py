@@ -248,7 +248,8 @@ def _row(who: str, day: str, c: "EntryChart") -> dict:
     return {"kto": who, "den": day, "vhod": c.moment.astimezone(tz).strftime("%d.%m.%Y %H:%M:%S"),
             "gorod": c.place.get("city") or "", "s_saita": c.from_page, "sostoyanie": c.state,
             "gotovo": c.done, "iz": len(_SECTIONS), "asc": c.asc, "cena_usd": c.cost,
-            "zametki": c.notes, "srok": c.srok, "dney": len(c.days), "_t": c.started}
+            "zametki": c.notes, "srok": c.srok, "dney": len(c.days), "_t": c.started,
+            "dlya_avatara": c.prompt_block(owner=True)}    # word for word what the avatar is given
 
 
 _KEPT = "karty_vhoda"     # the last finished charts, kept in the brain's Modal Dict (the server sleeps after 10 min)
