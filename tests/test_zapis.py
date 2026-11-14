@@ -156,11 +156,17 @@ def test_clock_warns_a_minute_before_and_says_goodbye(monkeypatch):
 
     async def fast_sleep(s):
         slept.append(round(s))
+    summaries = []
+
+    async def summary():
+        summaries.append(1)
     v._send_quiet, v._say_fixed, v._wait_quiet, v.close = quiet, say, wait, close
+    v._summary_turn, v._said_vy = summary, False
     v._turn_language = lambda: "ru"
     monkeypatch.setattr(S.asyncio, "sleep", fast_sleep)
     asyncio.run(v._watch_the_clock())
-    assert said == [S.WARN_PHRASE, S.BYE_PHRASE]
+    assert summaries == [1]                                             # his own summary a minute before
+    assert said == [S.BYE_PHRASE.format(tebe="тебе")] and "Желаю тебе всех благ" in said[0]
     assert slept[0] in (19, 20) and {"type": "end", "reason": "time"} in sent and v._closed
 
 
@@ -171,3 +177,18 @@ def test_owner_can_book_right_now_for_a_test(monkeypatch):
     assert run(Z.enter(b["nomer"], owner=True))["status"] == "oplachen"
     with pytest.raises(Z.ZapisError):
         run(Z.book("now", 15, MSK, "x"))                               # visitors: never
+
+
+def test_the_consultation_clock_and_opener():
+    from telepat.voice import session as S
+    from telepat.voice import openers
+    until = datetime(2026, 11, 14, 12, 30, tzinfo=timezone.utc)
+    at = lambda m: until - timedelta(minutes=m)
+    assert "идёт 1-я, осталось 30 мин — сейчас вход" in S.talk_clock(30, until, at(30))
+    assert "сейчас запрос" in S.talk_clock(30, until, at(26))
+    assert "сейчас работа и развитие" in S.talk_clock(30, until, at(15))
+    assert "сейчас сведение" in S.talk_clock(30, until, at(2.5))
+    assert "сейчас итог" in S.talk_clock(30, until, at(0.9))
+    assert openers.pick(owner=False, user_id="x", minutes=15).startswith("Рад нашей встрече. У нас с тобой пятнадцать минут.")
+    assert "тридцать минут" in openers.pick(owner=True, user_id="x", minutes=30)
+    assert openers.pick(owner=True, user_id="x").startswith("Привет, Влад")

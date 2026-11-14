@@ -40,8 +40,8 @@ NOTES_MAX_TOKENS = int(os.getenv("TELEPAT_ASTRO_NOTES_MAX_TOKENS", "24000"))
 STALL_SECONDS = int(os.getenv("TELEPAT_ASTRO_NOTES_STALL_SECONDS", "180"))
 OPENROUTER = "https://openrouter.ai/api/v1/chat/completions"
 _METHOD_DIR = Path(__file__).resolve().parent / "method"
-_SECTIONS = ("СУТЬ", "СФЕРЫ", "КЛЮЧЕВЫЕ ТОЧКИ И СВЯЗИ", "СЕГОДНЯ ПО ЧАСАМ", "ЗАЦЕПКИ НА НЕДЕЛЮ И МЕСЯЦ",
-             "ЕСЛИ РАЗГОВОР ПОЙДЁТ О")
+_SECTIONS = ("КОСМОГРАММА", "КАРМИЧЕСКАЯ ОСЬ", "СЦЕНАРИЙ МОМЕНТА", "СЦЕНАРИЙ ДНЯ", "СЦЕНАРИЙ НЕДЕЛИ И МЕСЯЦА",
+             "ПЛАНЕТЫ", "СФЕРЫ", "ПСИХОЛОГИЧЕСКИЙ ПОРТРЕТ И ПОДХОД", "ЕСЛИ РАЗГОВОР ПОЙДЁТ О")
 
 # one visitor, one day -> one reading (the container keeps it while it lives; the engine caches the machine too)
 _CACHE: dict[tuple[str, str], "EntryChart"] = {}
@@ -127,49 +127,48 @@ class EntryChart:
         return "не удалось (на экране: «Карта входа: не удалось») — заметок нет"
 
     def _stage_block(self, owner: bool) -> str:
-        """13.11 (owner's test): the avatar heard «карта не пришла» and made up «колесо не доходит до экрана».
-        He must know what really happens and say only that."""
-        text = ("КАРТА ВХОДА — КАК ОНА УСТРОЕНА НА САМОМ ДЕЛЕ. Это не картинка и не колесо: машина считает "
-                "положение неба на секунду его входа, потом Сонет пишет по ней текстовые заметки для тебя, "
-                f"{len(_SECTIONS)} разделов. Ничего не рисуется и никуда не выводится, кроме этих заметок. "
-                "Где она сейчас — смотри строку «КАРТА ВХОДА СЕЙЧАС» перед его репликой.\n")
-        if owner:
-            text += ("С тобой Влад, хозяин. У него на странице есть окно этапов, где он видит те же шаги: "
-                     "«Считаю карту входа» → «Карта входа посчитана» → «Сонет читает карту: готово разделов "
-                     f"N из {len(_SECTIONS)}» → «Сонет прочитал карту входа». Если он спрашивает про карту — "
-                     "назови ровно текущий этап и сколько готово, коротко.\n")
-        text += ("Про карту (готова ли, что в ней, какой дом сейчас) отвечай сразу — всё, что есть, у тебя здесь "
-                 "и в строке «КАРТА ВХОДА СЕЙЧАС»; в интернете её нет, не ищи и не говори «сейчас гляну». ")
-        text += ("Не выдумывай ничего про устройство: ни экранов, ни колёс, ни картинок, ни «не доходит», ни "
-                 "сбоев, которых нет в строке «КАРТА ВХОДА СЕЙЧАС». Не знаешь — так и скажи. Карта построена на уже "
-                 "прошедшую секунду входа: не считай и не обсуждай дни до входа или от входа как событие.")
-        return text
+        """13.11/14.11: what the notes are and that their state is in the «СЕЙЧАС» line. For a visitor not a word
+        of the kitchen (no «Сонет», no «машина»): the avatar must not have it to say."""
+        if not owner:
+            return ("ЗАМЕТКИ ПО НЕБУ СЕКУНДЫ ЕГО ВХОДА — для тебя одного. Вслух о них, о том, как и кем они пишутся, "
+                    "не говори. Готовы ли они — только в строке «СЕЙЧАС» перед его словами; в интернете их нет.")
+        return ("КАРТА ВХОДА — КАК ОНА УСТРОЕНА НА САМОМ ДЕЛЕ. Это не картинка и не колесо: машина считает положение "
+                "неба на секунду его входа, потом Сонет пишет по ней текстовые заметки для тебя, "
+                f"{len(_SECTIONS)} разделов. Где она сейчас — в строке «СЕЙЧАС» перед его репликой. У Влада на "
+                "странице окно этапов: «Считаю карту входа» → «Карта входа посчитана» → «Сонет читает карту: готово "
+                f"разделов N из {len(_SECTIONS)}» → «Сонет прочитал карту входа». Про карту отвечай сразу, по строке "
+                "«СЕЙЧАС»; в интернете её нет. Не выдумывай устройства: ни экранов, ни колёс, ни сбоев, которых нет в "
+                "строке. Карта построена на уже прошедшую секунду входа: дни до входа не считай.")
 
-    def live_line(self) -> str:
+    def live_line(self, owner: bool = False) -> str:
         hour = self.house_now()
-        return self._live_state() + ((" " + hour) if hour else "")
+        return self._live_state(owner) + ((" " + hour) if hour else "")
 
-    def _live_state(self) -> str:
-        """14.11 (owner's test): Qwen said «Сонет дочитал все шесть разделов» while 0 of 6 were written - the
-        state sat deep in a long block and an old talk said «дочитал». Now it is a short line right before his
-        words, and it says plainly what the avatar has and what it does not."""
+    def _live_state(self, owner: bool = False) -> str:
+        """14.11 (owner's test): Qwen said «Сонет дочитал все шесть разделов» while 0 of 6 were written - a short
+        line right before his words, saying plainly what the avatar has and what it does not."""
         have = [h.strip().rstrip("…. ") for h in re.findall(r"^## (.+)$", self.notes or "", flags=re.M)]
         missing = [x for x in _SECTIONS if x not in have]
-        head = "КАРТА ВХОДА СЕЙЧАС (верь только этой строке; что ты говорил про карту в прошлых разговорах — устарело): "
+        n = len(_SECTIONS)
+        who = "Сонет" if owner else "заметки"
+        head = "СЕЙЧАС (верь только этой строке; что говорилось в прошлых разговорах — устарело): "
         if self.state in ("new", "counting"):
-            return head + "машина ещё считает. Заметок Сонета у тебя нет. Скажи, что карта считается."
+            return head + ("машина ещё считает карту, заметок нет." if owner else
+                           "заметки по небу ещё готовятся — опирайся на то, что слышишь от него.")
         if self.state == "failed":
-            return head + "посчитать не удалось. Заметок нет — так и скажи, ничего не выдумывай."
+            return head + ("посчитать не удалось, заметок нет — так и скажи." if owner else
+                           "заметок по небу нет — работай как психолог, по тому, что слышишь.")
         if self.state == "reading":
-            got = ("готовы разделы: " + ", ".join(have) + "; ещё нет: " + ", ".join(missing)) if have else "ни одного раздела ещё нет"
-            return (head + f"Сонет пишет заметки, готово {len(have)} из {len(_SECTIONS)} — {got}. Полной картины у тебя НЕТ: "
-                    "не говори «всё готово», «дочитал», «вижу всю карту». Опирайся только на готовые разделы"
-                    + (" и перспективу на 30 дней." if self.srok else "."))
+            got = ("готовы: " + ", ".join(have) + "; ещё нет: " + ", ".join(missing)) if have else "ни одного раздела ещё нет"
+            return (head + (f"Сонет пишет заметки, готово {len(have)} из {n} — {got}. " if owner else
+                            f"заметки ещё пишутся ({got}). ")
+                    + "Полной картины у тебя нет: опирайся только на готовое и на то, что слышишь.")
         if missing:
-            return (head + f"Сонет написал только {len(have)} из {len(_SECTIONS)} разделов ("
-                    + ", ".join(have) + "), дальше оборвалось — " + (self.broken or "без причины")
-                    + ". Разделов " + ", ".join(missing) + " у тебя нет: так и скажи, если спросят.")
-        return head + f"готова: Сонет прочитал все {len(_SECTIONS)} разделов, они у тебя выше."
+            return (head + f"{who}: только {len(have)} из {n} разделов ({', '.join(have)})"
+                    + (f", дальше оборвалось — {self.broken or 'без причины'}" if owner else "")
+                    + f". Разделов {', '.join(missing)} нет — не выдумывай их.")
+        return head + ("заметки готовы, все разделы у тебя выше." if not owner else
+                       f"готова: Сонет прочитал все {n} разделов, они у тебя выше.")
 
     # ── the knowledge given to the avatar on every turn
     def prompt_block(self, owner: bool = False) -> str:
@@ -177,18 +176,8 @@ class EntryChart:
         if not self.notes and not self.srok:
             return stage
         local = self.moment.astimezone(ZoneInfo(self.place.get("tz") or "Europe/Samara"))
-        parts = [
-            stage,
-            "ЗНАНИЕ О СОБЕСЕДНИКЕ — тихое, для тебя одного. Это рабочие заметки по карте секунды, когда он "
-            f"вошёл на сайт ({local.strftime('%d.%m.%Y %H:%M')}, {self.place.get('city') or 'его город'}). "
-            "Это карта его состояния сейчас, а не биография.\n"
-            "Как пользоваться: говори обычным живым языком, как чуткий психолог — без астрологических слов "
-            "(дома, аспекты, планеты, градусы, карта), если он сам не спросил об астрологии. Сам разговор об "
-            "астрологии не заводи. Всё здесь — догадки: проверяй вопросом, не утверждай о его жизни, не пугай и "
-            "не предсказывай событий. Не пересказывай заметки — бери из них только то, что сейчас помогает "
-            "понять его и ответить точнее. Если он просит полный развёрнутый гороскоп или разбор — скажи, что "
-            "его можно заказать на сайте Квантареона, в разделе разборов.",
-        ]
+        parts = [stage, f"Небо секунды его входа: {local.strftime('%d.%m.%Y %H:%M')}, {self.place.get('city') or 'его город'}. "
+                        "Это его состояние сейчас, а не биография; всё — гипотезы для проверки."]
         if self.notes:
             parts.append(self.notes + ("" if self.state == "ready" else "\n(заметки ещё дописываются)"))
         if self.hours:
@@ -331,7 +320,10 @@ class EntryChart:
             "stream": True,
             "messages": [
                 {"role": "system", "content": _method_system()},
-                {"role": "user", "content": "ПОЛНАЯ ПОЛОЧКА МАШИНЫ:\n\n" + polka + "\n\n" + load_prompt("astro_notes.md")},
+                {"role": "user", "content": "ПОЛНАЯ ПОЛОЧКА МАШИНЫ:\n\n" + polka
+                 + ("\n\nПЕРСПЕКТИВА НА 30 ДНЕЙ ОТ ЕГО ВХОДА (машина):\n" + with_weekdays(self.srok, self.moment)
+                    if self.srok else "")
+                 + "\n\n" + load_prompt("astro_notes.md")},
             ],
         }
         headers = {"Authorization": "Bearer " + os.environ["OPENROUTER_API_KEY"].strip(),
@@ -395,11 +387,12 @@ class EntryChart:
             raise RuntimeError("Sonnet returned no notes")
 
 
-def no_chart_block() -> str:
-    """14.11 (owner's test): with no entry chart in this talk the avatar still said «Сонет дочитал все шесть
-    разделов» - he must know there is none, not guess."""
-    return ("КАРТА ВХОДА: в этом разговоре её нет — она не считалась (нет места на колесе или карта выключена). "
-            "Если спросят про карту — так и скажи. Не выдумывай ни этапов, ни её содержания.")
+def no_chart_block(owner: bool = False) -> str:
+    """14.11 (owner's test): with no chart the avatar said «Сонет дочитал все шесть разделов» - he must know."""
+    if owner:
+        return ("СЕЙЧАС: карты входа в этом разговоре нет — она не считалась (нет места на колесе или карта "
+                "выключена). Если спросят — так и скажи; не выдумывай ни этапов, ни содержания.")
+    return "СЕЙЧАС: заметок по небу нет — работай как психолог, по тому, что слышишь; ничего о небе не выдумывай."
 
 
 def _row(who: str, day: str, c: "EntryChart") -> dict:

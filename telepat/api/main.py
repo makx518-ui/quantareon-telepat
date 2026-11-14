@@ -567,6 +567,7 @@ async def voice_socket(websocket: WebSocket) -> None:
 
     owner = (params.get("owner") or "") == "1"
     talk_until = None
+    talk_minutes = None
     if door.locked():                     # 14.11: the server's own lock - the «owner=1» mark alone is not enough
         who = door.check(params.get("pass"))
         if who is None:
@@ -583,6 +584,7 @@ async def voice_socket(websocket: WebSocket) -> None:
                 await websocket.close(code=1008, reason="talk over")
                 return
             talk_until = datetime.fromisoformat(talk["konets"])
+            talk_minutes = int(talk.get("minut") or 0) or None
 
     voice_session = VoiceSession(
         websocket,
@@ -593,6 +595,7 @@ async def voice_socket(websocket: WebSocket) -> None:
         browser_vad=(params.get("vad") or "").lower() == "browser",
         owner=owner,
         talk_until=talk_until,
+        talk_minutes=talk_minutes,
         place=_voice_place(params),
         entry_iso=(params.get("vhod") or "")[:40] or None,   # 13.11: the second he entered the site
         entry_at=_entry_point(params),                         # 13.11: where the day card was built

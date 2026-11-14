@@ -310,6 +310,8 @@ class Orchestrator:
                     context.response_style[key] = request.metadata[key]
             if (request.metadata or {}).get("proactive"):
                 context.response_style["proactive"] = True
+            if (request.metadata or {}).get("itog"):      # 14.11: the last minute of a paid consultation
+                context.response_style["itog"] = True
             if session.metadata.get("talk_started_at"):    # 12.11 (owner): where this talk began
                 context.response_style["talk_started_at"] = session.metadata["talk_started_at"]
                 if session.metadata.get("past_summary_for") == session.metadata["talk_started_at"]:

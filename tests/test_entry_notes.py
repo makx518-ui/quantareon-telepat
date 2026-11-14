@@ -75,14 +75,13 @@ def test_notes_go_right_after_description_and_are_cached():
 def test_prompt_block_rules_and_progress():
     c = E.EntryChart(datetime(2026, 11, 13, 1, 18, tzinfo=timezone.utc), PLACE)
     first = c.prompt_block()
-    assert "машина ещё считает" in c.live_line() and "ЗНАНИЕ О СОБЕСЕДНИКЕ" not in first
-    assert "окно этапов" not in first                                 # a visitor hears nothing of the window
+    assert "ещё готовятся" in c.live_line() and "Сонет" not in first and "машина" not in first   # visitor: no kitchen
+    assert "окно этапов" not in first
     c.state = "reading"
-    assert "ни одного раздела ещё нет" in c.live_line()
+    assert "ни одного раздела ещё нет" in c.live_line() and "машина ещё считает" in E.EntryChart(c.moment, PLACE).live_line(owner=True)
     c.notes, c.state, c.srok = "## СУТЬ\nx", "reading", "срок"
     block = c.prompt_block()
-    assert "13.11.2026 05:18" in block and "Ижевск" in block
-    assert "без астрологических слов" in block and "разделе разборов" in block
+    assert "13.11.2026 05:18" in block and "Ижевск" in block and "гипотезы" in block
     assert "ещё дописываются" in block and "ПЕРСПЕКТИВА НА 30 ДНЕЙ" not in block     # 14.11: only when asked
     assert "ПЕРСПЕКТИВА НА 30 ДНЕЙ" in c.period_block()
 
@@ -92,11 +91,11 @@ def test_stage_tells_the_truth_and_forbids_inventions():
     c = E.EntryChart(datetime(2026, 11, 13, 1, 18, tzinfo=timezone.utc), PLACE)
     c.notes, c.state, c.done = "## СУТЬ\nx\n## СФЕРЫ\ny", "reading", 2
     block = c.prompt_block(owner=True)
-    assert "Сонет пишет заметки" in c.live_line() and "готово 2 из 6" in c.live_line()
+    assert "Сонет пишет заметки" in c.live_line(owner=True) and "готово 2 из 9" in c.live_line(owner=True)
     assert "окно этапов" in block and "Сонет прочитал карту входа" in block
-    assert "ни колёс, ни картинок" in block and "дни до входа" in block
+    assert "ни колёс" in block and "дни до входа" in block
     c.state, c.notes = "ready", "\n".join("## " + h + "\nx" for h in E._SECTIONS)
-    assert "Сонет прочитал все 6 разделов" in c.live_line()
+    assert "Сонет прочитал все 9 разделов" in c.live_line(owner=True) and "заметки готовы" in c.live_line()
 
 
 def test_run_flow_with_fake_engine_and_sonnet(monkeypatch):
@@ -134,9 +133,9 @@ def test_run_flow_engine_down(monkeypatch):
     monkeypatch.setattr(E, "_engine", broken)
     c = E.EntryChart(datetime(2026, 11, 13, 1, 18, tzinfo=timezone.utc), PLACE)
     asyncio.run(c._run(notify))
-    assert c.state == "failed" and "оборвалось на 0 из 6" in told[-1] and "502" in c.broken
+    assert c.state == "failed" and "оборвалось на 0 из 9" in told[-1] and "502" in c.broken
     block = c.prompt_block(owner=True)
-    assert "не удалось" in c.live_line() and "ЗНАНИЕ О СОБЕСЕДНИКЕ" not in block
+    assert "не удалось" in c.live_line(owner=True) and "заметок по небу нет" in c.live_line() and "ЗНАНИЕ О СОБЕСЕДНИКЕ" not in block
 
 
 def test_only_owner_or_server_confirmed_payment():
@@ -151,7 +150,7 @@ def test_owner_sees_the_real_chart_and_no_chart_is_said_plainly():
     c.state, c.notes, c.done, c.cost = "ready", "## СУТЬ\nсобран", 6, 0.31
     v = asyncio.run(E.owner_view())
     assert v[0]["kto"] == "vlad" and v[0]["zametki"].startswith("## СУТЬ") and v[0]["gotovo"] == 6
-    assert "её нет" in E.no_chart_block() and "Не выдумывай" in E.no_chart_block()
+    assert "карты входа в этом разговоре нет" in E.no_chart_block(owner=True) and "заметок по небу нет" in E.no_chart_block()
 
 
 def test_finished_chart_is_kept_after_the_server_sleeps():
@@ -170,17 +169,17 @@ def test_live_line_says_exactly_what_is_ready():
     """14.11 (owner's test): «Сонет дочитал все шесть разделов» at 0 of 6 - the line right before his words."""
     c = E.EntryChart(datetime(2026, 11, 14, 3, 51, tzinfo=timezone.utc), PLACE)
     c.state = "counting"
-    assert "машина ещё считает" in c.live_line()
+    assert "машина ещё считает" in c.live_line(owner=True)
     c.state, c.srok = "reading", "срок"
-    assert "ни одного раздела ещё нет" in c.live_line() and "Полной картины у тебя НЕТ" in c.live_line()
-    c.notes = "## СУТЬ\nx\n## СФЕРЫ\ny"
-    line = c.live_line()
-    assert "готово 2 из 6" in line and "готовы разделы: СУТЬ, СФЕРЫ" in line and "ещё нет: КЛЮЧЕВЫЕ" in line
-    assert "прошлых разговорах — устарело" in line
+    assert "ни одного раздела ещё нет" in c.live_line() and "Полной картины у тебя нет" in c.live_line()
+    c.notes = "## КОСМОГРАММА\nx\n## КАРМИЧЕСКАЯ ОСЬ\ny"
+    line = c.live_line(owner=True)
+    assert "готово 2 из 9" in line and "готовы: КОСМОГРАММА, КАРМИЧЕСКАЯ ОСЬ" in line and "ещё нет: СЦЕНАРИЙ МОМЕНТА" in line
+    assert "прошлых разговорах — устарело" in line and "Сонет" not in c.live_line()
     c.state = "ready"
-    assert "Сонет написал только 2 из 6" in c.live_line()          # ended early: said plainly
+    assert "только 2 из 9" in c.live_line()                         # ended early: said plainly
     c.notes = "\n".join("## " + h + "\nx" for h in E._SECTIONS)
-    assert "Сонет прочитал все 6 разделов" in c.live_line()
+    assert "Сонет прочитал все 9 разделов" in c.live_line(owner=True)
     assert "Сейчас:" not in c.prompt_block(owner=True)             # the big block stays the same (cached)
 
 
@@ -215,8 +214,8 @@ def test_a_silent_sonnet_is_cut_off_and_never_left_at_reading(monkeypatch):
     monkeypatch.setattr(E.EntryChart, "_read", stuck_read)
     c = E.EntryChart(datetime(2026, 11, 14, 3, 51, tzinfo=timezone.utc), PLACE)
     asyncio.run(c._run(notify))
-    assert c.state == "ready" and "оборвалось на 2 из 6" in told[-1] and "молчал 180" in told[-1]
-    assert "Сонет написал только 2 из 6" in c.live_line() and "молчал" in c.live_line()
+    assert c.state == "ready" and "оборвалось на 2 из 9" in told[-1] and "молчал 180" in told[-1]
+    assert "только 2 из 9" in c.live_line(owner=True) and "молчал" in c.live_line(owner=True)
 
 
 def test_the_reading_outlives_the_talk(monkeypatch):
@@ -236,7 +235,7 @@ def test_the_reading_outlives_the_talk(monkeypatch):
             await asyncio.sleep(0.02)
             self.notes = (self.notes + "\n" if self.notes else "") + "## " + h + "\nx"
             self.done = i + 1
-            await notify(f"Сонет читает карту: готово разделов {i + 1} из 6")
+            await notify(f"Сонет читает карту: готово разделов {i + 1} из {len(E._SECTIONS)}")
     monkeypatch.setattr(E, "_engine", fake_engine)
     monkeypatch.setattr(E.EntryChart, "_read", slow_read)
     monkeypatch.setattr(E, "_remote", lambda: True)
@@ -256,7 +255,7 @@ def test_the_reading_outlives_the_talk(monkeypatch):
         task.cancel()                                  # the talk is over (or killed) mid-reading
         await asyncio.sleep(0.4)                       # the job reads on by itself
         snap = await E._snap_get(c.key)
-        assert snap["state"] == "ready" and snap["done"] == 6 and len(spawned) == 1
+        assert snap["state"] == "ready" and snap["done"] == len(E._SECTIONS) and len(spawned) == 1
         E._CACHE.clear()                               # the server restarted
         c2 = E.chart_for("vlad", PLACE, None)
         board2 = []

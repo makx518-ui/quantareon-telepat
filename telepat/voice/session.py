@@ -33,8 +33,25 @@ PCM_SAMPLE_RATE = 24000
 PCM_IN_BYTES_PER_SECOND = 16000 * 2     # his voice from the browser: 16 kHz, 16 bit, mono
 MIC_KEEP_SECONDS = 12
 # 14.11 (owner): the end of a paid consultation - a gentle minute's warning and a goodbye
-WARN_PHRASE = os.getenv("TELEPAT_ZAPIS_WARN", "У нас остаётся около минуты. Давай подумаем, что тебе сейчас важнее всего унести с собой.")
-BYE_PHRASE = os.getenv("TELEPAT_ZAPIS_BYE", "Наше время подошло к концу. Спасибо за разговор, береги себя. Беседу можно сохранить, кнопка под окном. До встречи.")
+# 14.11 (owner): the last minute is the avatar's own summary (a turn of his, by this talk); the last seconds are
+# Влад's goodbye, always the same
+BYE_PHRASE = os.getenv("TELEPAT_ZAPIS_BYE", "Наше время консультации подходит к концу. Я был рад нашей встрече и "
+                       "знакомству. Желаю {tebe} всех благ и надеюсь на новые встречи.")
+_VY = re.compile(r"(?<![а-яё])(вы|вас|вам|вами|ваш\w*)(?![а-яё])", re.I)
+_TY = re.compile(r"(?<![а-яё])(ты|тебя|тебе|тобой|твой|твоя|твоё|твои)(?![а-яё])", re.I)
+
+
+def talk_clock(minutes: int, until: datetime, now: datetime | None = None) -> str:
+    """«Консультация 30 минут, идёт 12-я, осталось 18 — сейчас работа»: the stage by the owner's plan."""
+    now = now or datetime.now(timezone.utc)
+    total = minutes * 60
+    left = max(0, int((until - now).total_seconds()))
+    passed = max(0, total - left)
+    stage = ("итог (последняя минута)" if left <= 60 else "сведение: новых тем не открывай, собирай нить"
+             if left <= 180 else "вход: подстройка и одна догадка" if passed < total * 0.10 else
+             "запрос: что он на самом деле хочет" if passed < total * 0.25 else "работа и развитие")
+    return (f"Консультация {minutes} минут, идёт {min(minutes, passed // 60 + 1)}-я, осталось "
+            f"{(left + 59) // 60} мин — сейчас {stage}.")
 BROWSER_REDEMPTION_SECONDS = 0.48       # the browser detector says «silence» after 15 frames of it
 
 # Phrase cutting while the reply streams in (as the site assistant does): a point
@@ -204,12 +221,16 @@ class VoiceSession:
         entry_iso: str | None = None,
         entry_at: tuple[float, float] | None = None,
         talk_until: datetime | None = None,
+        talk_minutes: int | None = None,
     ) -> None:
         self.websocket = websocket
         # 14.11 (owner): a paid consultation by booking - the talk lasts exactly the paid minutes;
         # a minute before the end the avatar gently warns, at the end he says goodbye (telepat/core/zapis.py)
         self.talk_until = talk_until
+        self.talk_minutes = talk_minutes
         self._talk_timer: asyncio.Task | None = None
+        self._itog = False            # 14.11: the next turn is the last-minute summary
+        self._said_vy = False         # he speaks to the avatar on «вы» - the goodbye follows him
         # 13.11 (owner): the chart of the second he entered the site - read by Sonnet in the background,
         # kept by the avatar as quiet knowledge (telepat/astro/entry_notes.py)
         self.entry_iso = entry_iso
@@ -413,13 +434,13 @@ class VoiceSession:
                 await asyncio.sleep(left - 60)
                 await self._wait_quiet(20.0)          # not over his own answer
                 await self._send_quiet({"type": "zapis", "left": 60})
-                await self._say_fixed(WARN_PHRASE, self._turn_language())
+                await self._summary_turn()            # his own summary of this talk
             left = (self.talk_until - datetime.now(timezone.utc)).total_seconds()
             if left > 0:
                 await asyncio.sleep(left)
             await self._wait_quiet(25.0)              # let him finish the sentence
             await self._send_quiet({"type": "zapis", "left": 0})
-            await self._say_fixed(BYE_PHRASE, self._turn_language())
+            await self._say_fixed(BYE_PHRASE.format(tebe="вам" if self._said_vy else "тебе"), self._turn_language())
             await asyncio.sleep(1.0)
             await self._wait_quiet(20.0)
             await self._send_quiet({"type": "end", "reason": "time"})
@@ -429,6 +450,21 @@ class VoiceSession:
             pass
         except Exception as exc:
             logger.warning("Talk clock failed: %s", type(exc).__name__)
+
+    async def _summary_turn(self) -> None:
+        """14.11 (owner): «в конце за минуту подводить итог» - a turn of the avatar himself, by this talk."""
+        if self._response_task and not self._response_task.done():
+            return
+        self._itog = True
+        self._turn_counter += 1
+        self._active_turn_id = self._turn_counter
+        self._decided_at = monotonic()
+        self._trace(f"answer #{self._turn_counter} (the last minute: summary)")
+        self._response_task = asyncio.create_task(self._respond_streaming(
+            "…", turn_language=self._turn_language(), turn_id=self._turn_counter,
+            heard_at=monotonic(), proactive=True))
+        await asyncio.gather(self._response_task, return_exceptions=True)
+        self._itog = False
 
     async def close(self) -> None:
         if self._closed:
@@ -593,7 +629,8 @@ class VoiceSession:
         elif kind == "open" and self.audio_mode == "pcm" and not self._opened:
             # 09.11 (owner): he appeared - he greets first, a ready phrase (on the admin page: by name)
             self._opened = True
-            text = openers.pick(owner=self.owner, user_id=self.user_id)
+            text = openers.pick(owner=self.owner, user_id=self.user_id,
+                                minutes=self.talk_minutes if self.talk_until is not None else None)
             try:
                 orchestrator.note_opener(session_id=self.session_id, user_id=self.user_id,
                                          language=self.language, text=text)
@@ -1003,13 +1040,20 @@ class VoiceSession:
         cash desk confirmed the payment - from that moment the entry chart is counted and read."""
         self._start_entry_chart(paid=True)
 
+    def _clock_tail(self) -> str:
+        if self.talk_until is None or not self.talk_minutes:
+            return ""
+        return " " + talk_clock(self.talk_minutes, self.talk_until)
+
     def _entry_meta(self, transcript: str) -> dict:
+        if transcript and _VY.search(transcript) and not _TY.search(transcript):
+            self._said_vy = True
         if self._entry is None:
             if self.audio_mode == "pcm" and (self.owner or self.talk_until is not None):
                 from telepat.astro import entry_notes
-                return {"astro_now": entry_notes.no_chart_block()}
+                return {"astro_now": entry_notes.no_chart_block(self.owner) + self._clock_tail()}
             return {}
-        out = {"astro_now": self._entry.live_line()}
+        out = {"astro_now": self._entry.live_line(owner=self.owner) + self._clock_tail()}
         block = self._entry.prompt_block(owner=self.owner)
         if block:
             out["astro_notes"] = block
@@ -1379,7 +1423,8 @@ class VoiceSession:
                                           **({"place": self.place} if self.place else {}),
                                           **({"weather_here": self._weather_here} if self._weather_here else {}),
                                           **self._entry_meta(transcript),
-                                          **({"proactive": True} if proactive else {})}),
+                                          **({"proactive": True} if proactive else {}),
+                                          **({"itog": True} if self._itog else {})}),
                     meta)
                 try:
                     async for piece in stream:
