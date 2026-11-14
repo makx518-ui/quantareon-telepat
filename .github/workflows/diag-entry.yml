@@ -32,5 +32,5 @@ jobs:
           print('entry_notes enabled():', E.enabled())
           print('method files:', sorted(os.listdir(os.path.dirname(E.__file__)+'/method')))
           "
-          echo "--- recent logs"
+          echo "--- history"; modal app history quantareon-telepat | head -12; echo "--- recent logs"
           timeout 25 modal app logs quantareon-telepat 2>&1 | grep -iE "entry|opener|place|vhod|owner" | tail -40 || true
