@@ -25,4 +25,4 @@ jobs:
           echo "::add-mask::$CLEAN_ID"; echo "::add-mask::$CLEAN_SECRET"
           echo "MODAL_TOKEN_ID=$CLEAN_ID" >> "$GITHUB_ENV"
           echo "MODAL_TOKEN_SECRET=$CLEAN_SECRET" >> "$GITHUB_ENV"
-      - run: python -m modal run deploy/consult_check.py
+      - run: python -m modal run deploy/$(grep -oE "^[a-z_]+\.py" .github/consult-check-run || echo consult_check.py)
