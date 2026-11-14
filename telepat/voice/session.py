@@ -994,6 +994,9 @@ class VoiceSession:
 
     def _entry_meta(self, transcript: str) -> dict:
         if self._entry is None:
+            if self.audio_mode == "pcm" and (self.owner or self.talk_until is not None):
+                from telepat.astro import entry_notes
+                return {"astro_notes": entry_notes.no_chart_block()}
             return {}
         out = {}
         block = self._entry.prompt_block(owner=self.owner)

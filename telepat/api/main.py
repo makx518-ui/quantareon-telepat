@@ -383,6 +383,19 @@ async def zapis_owner(request: Request) -> dict:
     return await zapis.owner_set(**change)
 
 
+@app.post("/avatar/karta")
+async def avatar_chart_view(request: Request) -> dict:
+    """14.11 (owner): the entry charts the server holds now, with Sonnet's notes - only with his admin key."""
+    from telepat.astro import entry_notes
+    from telepat.core import avatar_brain
+    if not rate_limiter.allow("avatar_karta", _ip(request), limit=voice_connect_limit()):
+        raise HTTPException(status_code=429, detail="rate_limited", headers={"Retry-After": "60"})
+    body = await _json(request)
+    if not await _owner_of(body) and not await avatar_brain.is_owner_key(str(body.get("key") or "")):
+        raise HTTPException(status_code=403, detail="owner_key_required")
+    return {"karty": await entry_notes.owner_view()}
+
+
 @app.get("/zapis/vkl")
 async def zapis_is_on() -> dict:
     return {"on": await zapis.is_on()}

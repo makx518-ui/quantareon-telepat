@@ -142,3 +142,24 @@ def test_only_owner_or_server_confirmed_payment():
     assert E.allowed(owner=True, paid=False)
     assert E.allowed(owner=False, paid=True)
     assert not E.allowed(owner=False, paid=False)
+
+
+def test_owner_sees_the_real_chart_and_no_chart_is_said_plainly():
+    E._CACHE.clear()
+    c = E.chart_for("vlad", PLACE, None)
+    c.state, c.notes, c.done, c.cost = "ready", "## СУТЬ\nсобран", 6, 0.31
+    v = asyncio.run(E.owner_view())
+    assert v[0]["kto"] == "vlad" and v[0]["zametki"].startswith("## СУТЬ") and v[0]["gotovo"] == 6
+    assert "её нет" in E.no_chart_block() and "Не выдумывай" in E.no_chart_block()
+
+
+def test_finished_chart_is_kept_after_the_server_sleeps():
+    from telepat.core import avatar_brain
+    avatar_brain._memory.pop(E._KEPT, None)
+    E._CACHE.clear()
+    c = E.chart_for("vlad", PLACE, None)
+    c.state, c.notes, c.done = "ready", "## СУТЬ\nx", 6
+    asyncio.run(E._keep(c))
+    E._CACHE.clear()                                  # the container went to sleep
+    v = asyncio.run(E.owner_view())
+    assert v and v[0]["zametki"] == "## СУТЬ\nx"

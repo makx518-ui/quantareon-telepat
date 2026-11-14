@@ -179,6 +179,7 @@ class EntryChart:
             await self._read(data.get("polka", ""), notify)
             self.state = "ready"
             await notify("Сонет прочитал карту входа" + (f" · ${self.cost:.2f}" if self.cost else ""))
+            await _keep(self)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -233,6 +234,54 @@ class EntryChart:
         self.done = len(_SECTIONS) if self.notes else self.done
         if not self.notes:
             raise RuntimeError("Sonnet returned no notes")
+
+
+def no_chart_block() -> str:
+    """14.11 (owner's test): with no entry chart in this talk the avatar still said «Сонет дочитал все шесть
+    разделов» - he must know there is none, not guess."""
+    return ("КАРТА ВХОДА: в этом разговоре её нет — она не считалась (нет места на колесе или карта выключена). "
+            "Если спросят про карту — так и скажи. Не выдумывай ни этапов, ни её содержания.")
+
+
+def _row(who: str, day: str, c: "EntryChart") -> dict:
+    tz = ZoneInfo(c.place.get("tz") or "Europe/Samara")
+    return {"kto": who, "den": day, "vhod": c.moment.astimezone(tz).strftime("%d.%m.%Y %H:%M:%S"),
+            "gorod": c.place.get("city") or "", "s_saita": c.from_page, "sostoyanie": c.state,
+            "gotovo": c.done, "iz": len(_SECTIONS), "asc": c.asc, "cena_usd": c.cost,
+            "zametki": c.notes, "srok": c.srok, "dney": len(c.days), "_t": c.started}
+
+
+_KEPT = "karty_vhoda"     # the last finished charts, kept in the brain's Modal Dict (the server sleeps after 10 min)
+
+
+async def _keep(chart: "EntryChart") -> None:
+    from telepat.core import avatar_brain
+    try:
+        key = next((k for k, c in _CACHE.items() if c is chart), ("?", ""))
+        row = _row(key[0], key[1], chart)
+        store = avatar_brain._store()
+        kept = (await store.get.aio(_KEPT) if store is not None else avatar_brain._memory.get(_KEPT)) or []
+        kept = [r for r in kept if not (r.get("kto") == row["kto"] and r.get("vhod") == row["vhod"])][-9:] + [row]
+        if store is not None:
+            await store.put.aio(_KEPT, kept)
+        else:
+            avatar_brain._memory[_KEPT] = kept
+    except Exception as exc:
+        logger.warning("Entry chart keep failed: %s", type(exc).__name__)
+
+
+async def owner_view() -> list[dict]:
+    """14.11 (owner): «проверь настоящую карту» - the charts the server holds now and the last kept ones."""
+    from telepat.core import avatar_brain
+    rows = [_row(who, day, c) for (who, day), c in _CACHE.items()]
+    try:
+        store = avatar_brain._store()
+        kept = (await store.get.aio(_KEPT) if store is not None else avatar_brain._memory.get(_KEPT)) or []
+    except Exception:
+        kept = []
+    seen = {(r["kto"], r["vhod"]) for r in rows}
+    rows += [r for r in kept if (r.get("kto"), r.get("vhod")) not in seen]
+    return sorted(rows, key=lambda r: r.get("_t") or 0, reverse=True)
 
 
 def _whole_sections(text: str) -> str:
