@@ -980,6 +980,10 @@ class VoiceSession:
             return
         if self._entry.state in ("ready", "reading", "counting"):
             self._trace("entry chart already at hand", self._entry.state)
+            # 14.11 (owner): «на табло про карту ничего не было» - the board says it too
+            words = {"ready": "уже готова с прошлого захода (Сонет прочитал)", "reading": "Сонет ещё пишет заметки",
+                     "counting": "машина ещё считает"}[self._entry.state]
+            asyncio.create_task(self._send_quiet({"type": "tool", "text": "Карта входа: " + words}))
             return
 
         async def tell(text: str) -> None:
