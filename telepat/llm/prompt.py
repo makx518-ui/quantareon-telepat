@@ -450,7 +450,10 @@ def build_chat_messages(context: ContextPacket) -> list[dict[str, str]]:
             messages.append({"role": "system", "content": str(style["astro_now"])})
         if style.get("itog"):                  # 14.11 (owner): the last minute - his own summary, no goodbye
             messages.append({"role": "system", "content": (
-                "Осталась последняя минута консультации — сейчас ты говоришь сам, он ждёт. Подведи итог этого "
+                "Осталась последняя минута консультации"
+                + (f" (вся консультация — {style['itog']} минут; так и называй время: «за эти {style['itog']} минут» "
+                   "или «сегодня», никогда «за час»)" if isinstance(style.get("itog"), int) and style.get("itog") > 1 else "")
+                + " — сейчас ты говоришь сам, он ждёт. Подведи итог этого "
                 "разговора: коротко и тепло, три-пять предложений, только по тому, что было сказано, — одна ясная "
                 "мысль о нём и один маленький шаг: куда ведёт его путь и чем идти. Не прощайся и не задавай "
                 "вопросов: прощание прозвучит само через несколько секунд.")})

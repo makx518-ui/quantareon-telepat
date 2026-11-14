@@ -1428,7 +1428,7 @@ class VoiceSession:
                                           **({"weather_here": self._weather_here} if self._weather_here else {}),
                                           **self._entry_meta(transcript),
                                           **({"proactive": True} if proactive else {}),
-                                          **({"itog": True} if self._itog else {})}),
+                                          **({"itog": self.talk_minutes or True} if self._itog else {})}),
                     meta)
                 try:
                     async for piece in stream:
