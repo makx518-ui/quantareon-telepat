@@ -275,6 +275,30 @@ async def avatar_brain_set(body: AvatarBrainRequest, request: Request) -> dict:
     return {"brain": await avatar_brain.set_brain(body.brain)}
 
 
+class GhostSwitchRequest(BaseModel):
+    on: bool
+    key: str
+
+
+@app.get("/ghost")
+async def ghost_get() -> dict:
+    """13.11 (owner): is the site's ghost on for visitors (21:00-06:00 by their clock, once a night)."""
+    from telepat.core import ghost_switch
+    return {"on": await ghost_switch.get_on()}
+
+
+@app.post("/ghost")
+async def ghost_set(body: GhostSwitchRequest, request: Request) -> dict:
+    """13.11 (owner): «вкл»/«выкл» of the ghost for every visitor; only with the owner's admin key."""
+    from telepat.core import avatar_brain, ghost_switch
+    identity = request.client.host if request.client else "anonymous-ghost"
+    if not rate_limiter.allow("ghost_switch", identity, limit=voice_connect_limit()):
+        raise HTTPException(status_code=429, detail="ghost_rate_limited", headers={"Retry-After": "60"})
+    if not await avatar_brain.is_owner_key(body.key):
+        raise HTTPException(status_code=403, detail="owner_key_required")
+    return {"on": await ghost_switch.set_on(body.on)}
+
+
 @app.post("/session/astro", response_model=AstroSessionResponse)
 async def prepare_astro_session(
     request: AstroSessionRequest,

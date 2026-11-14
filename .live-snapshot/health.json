@@ -1,1 +1,1 @@
-{"ok":true,"service":"quantareon-telepat","version":"0.5.0","build_sha":"e2a465c565a3bd2cba3a31487207cfd41a6abc85","phase":5,"features":{"chat":true,"astrofractal":true,"memory_adapter":true,"voice_websocket":true,"avatar_gpu":false}}
+{"ok":true,"service":"quantareon-telepat","version":"0.5.0","build_sha":"5b88e6c7c55885b2aa02505d3b822b9b2679696b","phase":5,"features":{"chat":true,"astrofractal":true,"memory_adapter":true,"voice_websocket":true,"avatar_gpu":false}}
