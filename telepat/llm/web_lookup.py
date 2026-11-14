@@ -42,7 +42,13 @@ def take_marks(buf: str) -> tuple[str, list[tuple[str, str]]]:
     found = [(_KIND.get(m.group(1).lower(), "web"), m.group(2).strip())
              for m in _MARK.finditer(buf or "")
              if m.group(2).strip() or m.group(1).lower() in ("погода", "время", "курс", "курсы")]
-    return (_MARK.sub("", buf) if found else buf), found
+    # 14.11 (owner's test): «Сделал он, нет?» about the entry chart -> a web search «статус обработки карты
+    # входа Сонетом» and «Сейчас гляну» twice. The chart is never on the internet: the mark is dropped.
+    found = [(k, q) for k, q in found if not (k == "web" and _ABOUT_CHART.search(q))]
+    return (_MARK.sub("", buf) if _MARK.search(buf or "") else buf), found
+
+
+_ABOUT_CHART = re.compile(r"карт\w* вход|сонет|квантареон", re.I)
 
 
 def safe_length(buf: str) -> int:

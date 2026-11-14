@@ -294,3 +294,16 @@ def test_his_day_by_houses_and_the_house_now():
 def test_the_30_days_only_when_asked():
     assert E.wants_period("а что меня ждёт на этой неделе?") and E.wants_period("с 12 по 18 декабря")
     assert not E.wants_period("как ты сегодня?")
+
+
+def test_weekdays_from_the_calendar_not_from_the_avatar():
+    """14.11 (owner's test): «пятница, семнадцатое ноября» - it is a Tuesday."""
+    out = E.with_weekdays("17.11 · вес 21\n05.12 12:18 · орб 10.05° и 2.36°\n01.01", datetime(2026, 11, 14, tzinfo=timezone.utc))
+    assert "17.11 (вт)" in out and "05.12 (сб)" in out and "10.05°" in out and "01.01 (пт)" in out   # 2027
+
+
+def test_no_web_search_about_the_chart():
+    from telepat.llm import web_lookup as W
+    text, marks = W.take_marks("Сейчас гляну. [[поиск: статус обработки карты входа Сонетом]]")
+    assert marks == [] and "[[" not in text
+    assert W.take_marks("[[поиск: курс биткоина]]")[1] == [("web", "курс биткоина")]

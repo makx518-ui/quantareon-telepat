@@ -138,6 +138,8 @@ class EntryChart:
                      "«Считаю карту входа» → «Карта входа посчитана» → «Сонет читает карту: готово разделов "
                      f"N из {len(_SECTIONS)}» → «Сонет прочитал карту входа». Если он спрашивает про карту — "
                      "назови ровно текущий этап и сколько готово, коротко.\n")
+        text += ("Про карту (готова ли, что в ней, какой дом сейчас) отвечай сразу — всё, что есть, у тебя здесь "
+                 "и в строке «КАРТА ВХОДА СЕЙЧАС»; в интернете её нет, не ищи и не говори «сейчас гляну». ")
         text += ("Не выдумывай ничего про устройство: ни экранов, ни колёс, ни картинок, ни «не доходит», ни "
                  "сбоев, которых нет в строке «КАРТА ВХОДА СЕЙЧАС». Не знаешь — так и скажи. Карта построена на уже "
                  "прошедшую секунду входа: не считай и не обсуждай дни до входа или от входа как событие.")
@@ -225,9 +227,10 @@ class EntryChart:
 
     def period_block(self) -> str:
         """The 30-day perspective - only when he asks about the week, the month, dates or the period."""
-        return ("ПЕРСПЕКТИВА НА 30 ДНЕЙ ОТ ЕГО ВХОДА (машина; даты и дома брать только отсюда; служебные пометки "
-                "машины вроде «для главы» или «не цитируй» — не для тебя, просто говори смысл своими словами):\n"
-                + self.srok) if self.srok else ""
+        return ("ПЕРСПЕКТИВА НА 30 ДНЕЙ ОТ ЕГО ВХОДА (машина; даты и дома брать только отсюда; день недели — только "
+                "тот, что написан в скобках рядом с датой, сам не высчитывай; служебные пометки машины вроде "
+                "«для главы» или «не цитируй» — не для тебя, просто говори смысл своими словами):\n"
+                + with_weekdays(self.srok, self.moment)) if self.srok else ""
 
     def days_block(self, text: str, today: date | None = None) -> str:
         """The machine's days he asked about (tomorrow, this week, the 20th, Friday...)."""
@@ -235,8 +238,9 @@ class EntryChart:
             ZoneInfo(self.place.get("tz") or "Europe/Samara")).date())
         if not chosen:
             return ""
-        return ("ДНИ, О КОТОРЫХ ОН СПРАШИВАЕТ (машина, от его входа; читай для себя, говори простыми словами):\n"
-                + "\n\n".join(_short_day(d["tekst"]) for d in chosen))
+        return ("ДНИ, О КОТОРЫХ ОН СПРАШИВАЕТ (машина, от его входа; читай для себя, говори простыми словами; "
+                "день недели — только тот, что написан):\n"
+                + "\n\n".join(_with_weekday_title(_short_day(d["tekst"]), d) for d in chosen))
 
     # ── the work
     # ── 14.11 (owner's test): the reading died with the talk («2 из 6» forever). On Modal it now runs as its
@@ -508,6 +512,23 @@ def house_hours(polka: str) -> list[dict]:
              "theme": m.group(5).strip()} for m in _HOUR_ROW.finditer(polka or "")]
 
 
+_WD = ("пн", "вт", "ср", "чт", "пт", "сб", "вс")
+_WD_FULL = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
+
+
+def with_weekdays(text: str, start: datetime) -> str:
+    """14.11 (owner's test): «пятница, семнадцатое ноября» - 17.11.2026 is a Tuesday. Every «dd.mm» of the
+    machine gets its weekday from the calendar, so the avatar never counts it himself."""
+    def put(m: re.Match) -> str:
+        d, mo = int(m.group(1)), int(m.group(2))
+        year = start.year + (1 if mo < start.month - 1 else 0)
+        try:
+            return f"{m.group(0)} ({_WD[date(year, mo, d).weekday()]})"
+        except ValueError:
+            return m.group(0)
+    return re.sub(r"(?<![\d.°'])(\d{2})\.(\d{2})(?![\d.°'])", put, text or "")   # not orbs like 10.05°
+
+
 def _minutes(hhmm: str) -> int:
     h, m = hhmm.split(":")
     return int(h) * 60 + int(m)
@@ -620,6 +641,13 @@ def pick_days(text: str, days: list[dict], today: date, limit: int = 7) -> list[
         if len(out) >= limit:
             break
     return out
+
+
+def _with_weekday_title(text: str, day: dict) -> str:
+    d = _day_date(day)
+    if not d:
+        return text
+    return re.sub(r"(\d{1,2} [а-я]+ \d{4} года)", lambda m: m.group(1) + ", " + _WD_FULL[d.weekday()], text, count=1)
 
 
 def _short_day(text: str) -> str:
