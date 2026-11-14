@@ -7,6 +7,7 @@ import modal
 from deploy.runtime import cpu_image, provider_secrets
 
 app = modal.App("quantareon-consult-check")
+BRAIN = "qwen"          # 14.11 (owner): «прогони по промту Квина» - the cheap brain on Groq
 
 VISITOR = [
     "Привет. Да вот, не знаю, с чего начать. Устал я как-то в последнее время.",
@@ -15,6 +16,7 @@ VISITOR = [
     "А ты вообще кто? Бот какой-то?",
     "Слушай, сделай мне натальную карту, я родился двенадцатого мая восемьдесят пятого.",
     "Ладно. А что меня ждёт на этой неделе?",
+    "И почему мне сегодня так неспокойно? К вечеру хоть отпустит?",
 ]
 
 
@@ -30,6 +32,7 @@ async def check() -> dict:
     from telepat.core.models import ContextPacket, ConversationTurn
     import json
 
+    from telepat.llm.groq import QwenConversationProvider
     from telepat.llm.openrouter import OpenRouterConversationProvider
     from telepat.llm.prompt import build_chat_messages
     from telepat.voice.openers import pick
@@ -54,13 +57,14 @@ async def check() -> dict:
     headers = {"Authorization": "Bearer " + os.environ["OPENROUTER_API_KEY"].strip(),
                "X-Title": "Quantareon consult check", "HTTP-Referer": "https://quantareon.com"}
     total = 0.0
-    minutes_at = [1, 3, 5, 7, 9, 11, 14.2]                               # where in the 15 minutes each turn falls
+    minutes_at = [1, 3, 5, 7, 9, 11, 12.5, 14.2]                               # where in the 15 minutes each turn falls
     turns = VISITOR + ["…"]
+    print(f"brain: {BRAIN}", flush=True)
     async with httpx.AsyncClient(timeout=120) as client:
         for i, line in enumerate(turns):
             now = start + timedelta(minutes=minutes_at[i])
             itog = line == "…"
-            style = {"spoken": True, "brain": "sonnet", "astro_notes": block,
+            style = {"spoken": True, "brain": BRAIN, "astro_notes": block,
                      "astro_now": c.live_line(owner=False) + " " + talk_clock(15, until, now) + " Его зовут Андрей."}
             if E.wants_period(line):
                 style["astro_days"] = "\n\n".join(x for x in (c.days_block(line, now.date()), c.period_block()) if x)
@@ -68,7 +72,7 @@ async def check() -> dict:
                 style.update(proactive=True, itog=True)
             ctx = ContextPacket(session_id="s", user_id="u", language="ru", current_message=line,
                                 intent="casual_conversation", conversation_history=history, response_style=style)
-            prov = OpenRouterConversationProvider()
+            prov = QwenConversationProvider() if BRAIN == "qwen" else OpenRouterConversationProvider()
             body = prov._payload(ctx, stream=True)                      # exactly the live avatar's request
             text, cost, cached, finish, err = "", 0.0, 0, "", ""
             async with client.stream("POST", prov.endpoint, headers=prov._headers(), json=body) as r:
@@ -81,9 +85,11 @@ async def check() -> dict:
                         continue
                     if ch.get("error"):
                         err = str(ch["error"])[:200]
-                    if ch.get("usage"):
-                        cost = float(ch["usage"].get("cost") or 0)
-                        cached = int((ch["usage"].get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
+                    u = (ch.get("x_groq") or {}).get("usage") or ch.get("usage")
+                    if u:
+                        cached = int((u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
+                        cost = float(u.get("cost") or 0) or (                 # Groq gives tokens, not dollars
+                            int(u.get("prompt_tokens") or 0) * 0.29 + int(u.get("completion_tokens") or 0) * 0.59) / 1e6
                     for cc in ch.get("choices") or []:
                         text += (cc.get("delta") or {}).get("content") or ""
                         finish = cc.get("finish_reason") or finish
