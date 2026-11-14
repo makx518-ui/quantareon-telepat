@@ -93,14 +93,48 @@ class EntryChart:
         self.started = time.time()
         self.cost = None
         self.from_page = False         # the entry second came from the site (the day card's one)
+        self.done = 0                  # Sonnet's whole sections so far (of six)
         self._task: asyncio.Task | None = None
 
+    # ── where the work is now, in the words of the stages window on the owner's page
+    def stage(self) -> str:
+        if self.state in ("new", "counting"):
+            return "машина считает карту входа (этап 1: «Считаю карту входа»)"
+        if self.state == "reading" and not self.notes:
+            return (f"карта посчитана (этап 2: «Карта входа посчитана»), Сонет начал писать заметки — "
+                    f"готово 0 из {len(_SECTIONS)}")
+        if self.state == "reading":
+            return (f"Сонет пишет заметки (этап 3: «Сонет читает карту») — готово {self.done} из "
+                    f"{len(_SECTIONS)}")
+        if self.state == "ready":
+            return "всё готово (этап 4: «Сонет прочитал карту входа»)"
+        return "не удалось (на экране: «Карта входа: не удалось») — заметок нет"
+
+    def _stage_block(self, owner: bool) -> str:
+        """13.11 (owner's test): the avatar heard «карта не пришла» and made up «колесо не доходит до экрана».
+        He must know what really happens and say only that."""
+        text = ("КАРТА ВХОДА — КАК ОНА УСТРОЕНА НА САМОМ ДЕЛЕ. Это не картинка и не колесо: машина считает "
+                "положение неба на секунду его входа, потом Сонет пишет по ней текстовые заметки для тебя, "
+                f"{len(_SECTIONS)} разделов. Ничего не рисуется и никуда не выводится, кроме этих заметок. "
+                "Сейчас: " + self.stage() + ".\n")
+        if owner:
+            text += ("С тобой Влад, хозяин. У него на странице есть окно этапов, где он видит те же шаги: "
+                     "«Считаю карту входа» → «Карта входа посчитана» → «Сонет читает карту: готово разделов "
+                     f"N из {len(_SECTIONS)}» → «Сонет прочитал карту входа». Если он спрашивает про карту — "
+                     "назови ровно текущий этап и сколько готово, коротко.\n")
+        text += ("Не выдумывай ничего про устройство: ни экранов, ни колёс, ни картинок, ни «не доходит», ни "
+                 "сбоев, которых нет в строке «Сейчас». Не знаешь — так и скажи. Карта построена на уже "
+                 "прошедшую секунду входа: не считай и не обсуждай дни до входа или от входа как событие.")
+        return text
+
     # ── the knowledge given to the avatar on every turn
-    def prompt_block(self) -> str:
+    def prompt_block(self, owner: bool = False) -> str:
+        stage = self._stage_block(owner)
         if not self.notes and not self.srok:
-            return ""
+            return stage
         local = self.moment.astimezone(ZoneInfo(self.place.get("tz") or "Europe/Samara"))
         parts = [
+            stage,
             "ЗНАНИЕ О СОБЕСЕДНИКЕ — тихое, для тебя одного. Это рабочие заметки по карте секунды, когда он "
             f"вошёл на сайт ({local.strftime('%d.%m.%Y %H:%M')}, {self.place.get('city') or 'его город'}). "
             "Это карта его состояния сейчас, а не биография.\n"
@@ -193,9 +227,10 @@ class EntryChart:
                         self.notes = whole
                         done = whole.count("\n## ") + (1 if whole.startswith("## ") else 0)
                         if done > told:
-                            told = done
+                            told = self.done = done
                             await notify(f"Сонет читает карту: готово разделов {done} из {len(_SECTIONS)}")
         self.notes = text.strip()
+        self.done = len(_SECTIONS) if self.notes else self.done
         if not self.notes:
             raise RuntimeError("Sonnet returned no notes")
 

@@ -74,12 +74,28 @@ def test_notes_go_right_after_description_and_are_cached():
 
 def test_prompt_block_rules_and_progress():
     c = E.EntryChart(datetime(2026, 11, 13, 1, 18, tzinfo=timezone.utc), PLACE)
-    assert c.prompt_block() == ""
+    first = c.prompt_block()
+    assert "машина считает карту входа" in first and "ЗНАНИЕ О СОБЕСЕДНИКЕ" not in first
+    assert "окно этапов" not in first                                 # a visitor hears nothing of the window
+    c.state = "reading"
+    assert "готово 0 из 6" in c.prompt_block(owner=True)
     c.notes, c.state, c.srok = "## СУТЬ\nx", "reading", "срок"
     block = c.prompt_block()
     assert "13.11.2026 05:18" in block and "Ижевск" in block
     assert "без астрологических слов" in block and "разделе разборов" in block
     assert "ещё дописываются" in block and "ПЕРСПЕКТИВА НА 30 ДНЕЙ" in block
+
+
+def test_stage_tells_the_truth_and_forbids_inventions():
+    """13.11 (owner's test): «карта не пришла» -> the avatar made up «колесо не доходит до экрана»."""
+    c = E.EntryChart(datetime(2026, 11, 13, 1, 18, tzinfo=timezone.utc), PLACE)
+    c.notes, c.state, c.done = "## СУТЬ\nx\n## СФЕРЫ\ny", "reading", 2
+    block = c.prompt_block(owner=True)
+    assert "Сейчас: Сонет пишет заметки" in block and "готово 2 из 6" in block
+    assert "окно этапов" in block and "Сонет прочитал карту входа" in block
+    assert "ни колёс, ни картинок" in block and "дни до входа" in block
+    c.state = "ready"
+    assert "Сейчас: всё готово" in c.prompt_block(owner=True)
 
 
 def test_run_flow_with_fake_engine_and_sonnet(monkeypatch):
@@ -117,7 +133,9 @@ def test_run_flow_engine_down(monkeypatch):
     monkeypatch.setattr(E, "_engine", broken)
     c = E.EntryChart(datetime(2026, 11, 13, 1, 18, tzinfo=timezone.utc), PLACE)
     asyncio.run(c._run(notify))
-    assert c.state == "failed" and "не удалось" in told[-1] and c.prompt_block() == ""
+    assert c.state == "failed" and "не удалось" in told[-1]
+    block = c.prompt_block(owner=True)
+    assert "Сейчас: не удалось" in block and "ЗНАНИЕ О СОБЕСЕДНИКЕ" not in block
 
 
 def test_only_owner_or_server_confirmed_payment():

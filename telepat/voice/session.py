@@ -949,7 +949,7 @@ class VoiceSession:
         if self._entry is None:
             return {}
         out = {}
-        block = self._entry.prompt_block()
+        block = self._entry.prompt_block(owner=self.owner)
         if block:
             out["astro_notes"] = block
         days = self._entry.days_block(transcript) if self._entry.days else ""
