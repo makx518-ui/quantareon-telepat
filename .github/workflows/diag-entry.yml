@@ -21,6 +21,7 @@ jobs:
           export MODAL_TOKEN_ID="$(printf '%s' "$MODAL_TOKEN_ID" | grep -oE 'ak-[A-Za-z0-9]+' | head -n1)"
           export MODAL_TOKEN_SECRET="$(printf '%s' "$MODAL_TOKEN_SECRET" | grep -oE 'as-[A-Za-z0-9]+' | head -n1)"
           curl -s -m 60 -o /dev/null https://makx518--quantareon-telepat-web.modal.run/health || true
+          echo "--- history"; modal app history quantareon-telepat | head -12
           modal container list --json > c.json
           CID="$(python -c "import json;r=[x for x in json.load(open('c.json')) if x.get('app_name')=='quantareon-telepat'];print(r[0]['container_id'])")"
           modal container exec --no-pty "$CID" -- python -c "
@@ -31,6 +32,6 @@ jobs:
           import telepat.astro.entry_notes as E
           print('entry_notes enabled():', E.enabled())
           print('method files:', sorted(os.listdir(os.path.dirname(E.__file__)+'/method')))
-          "
-          echo "--- history"; modal app history quantareon-telepat | head -12; echo "--- recent logs"
+          " || true
+          echo "--- recent logs"
           timeout 25 modal app logs quantareon-telepat 2>&1 | grep -iE "entry|opener|place|vhod|owner" | tail -40 || true
