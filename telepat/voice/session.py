@@ -1013,7 +1013,10 @@ class VoiceSession:
         block = self._entry.prompt_block(owner=self.owner)
         if block:
             out["astro_notes"] = block
+        from telepat.astro import entry_notes
         days = self._entry.days_block(transcript) if self._entry.days else ""
+        if entry_notes.wants_period(transcript):          # 14.11: the 30 days only when he asks about them
+            days = "\n\n".join(x for x in (days, self._entry.period_block()) if x)
         if days:
             out["astro_days"] = days
         return out

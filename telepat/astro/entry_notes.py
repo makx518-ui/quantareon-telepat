@@ -107,6 +107,7 @@ class EntryChart:
         self.finish = ""               # how the answer ended: stop / length (ran out of tokens) / ...
         self.tokens = None
         self.broken = ""               # why the reading stopped before six sections, if it did
+        self.hours: list[dict] = []    # the machine's houses by the hour: {n, from, to, next_day, theme}
         self._task: asyncio.Task | None = None
         self.key: tuple[str, str] = ("", "")   # (who, day) - the chart's name in the store
         self.board: list[str] = []             # every line for the board, in order (the reader writes them)
@@ -143,6 +144,10 @@ class EntryChart:
         return text
 
     def live_line(self) -> str:
+        hour = self.house_now()
+        return self._live_state() + ((" " + hour) if hour else "")
+
+    def _live_state(self) -> str:
         """14.11 (owner's test): Qwen said «Сонет дочитал все шесть разделов» while 0 of 6 were written - the
         state sat deep in a long block and an old talk said «дочитал». Now it is a short line right before his
         words, and it says plainly what the avatar has and what it does not."""
@@ -184,9 +189,45 @@ class EntryChart:
         ]
         if self.notes:
             parts.append(self.notes + ("" if self.state == "ready" else "\n(заметки ещё дописываются)"))
-        if self.srok:
-            parts.append("ПЕРСПЕКТИВА НА 30 ДНЕЙ ОТ ЕГО ВХОДА (машина; даты и дома брать только отсюда):\n" + self.srok)
+        if self.hours:
+            parts.append(self.hours_table())
         return "\n\n".join(parts)
+
+    # ── 14.11 (owner): «чтобы он сразу ориентировался по времени, какие дома в какие часы идут»
+    def hours_table(self) -> str:
+        rows = [f"дом {h['n']:>2} · {h['from']}–{h['to']}{' (уже завтра)' if h['next_day'] else ''} · {h['theme']}"
+                for h in self.hours]
+        return ("ЕГО СУТКИ ПО ДОМАМ (машина, по его часам; это точнее, чем «Сегодня по часам» в заметках):\n"
+                + "\n".join(rows))
+
+    def house_now(self, now: datetime | None = None) -> str:
+        """Which house of his day is going right now, by his clock, and which comes next."""
+        if not self.hours:
+            return ""
+        tz = ZoneInfo(self.place.get("tz") or "Europe/Samara")
+        now = (now or datetime.now(timezone.utc)).astimezone(tz)
+        entry_day = self.moment.astimezone(tz).date()
+        minute = (now.date() - entry_day).days * 1440 + now.hour * 60 + now.minute
+        spans = []
+        for h in self.hours:
+            a, b = _minutes(h["from"]), _minutes(h["to"])
+            if h["next_day"]:
+                a, b = a + 1440, b + 1440
+            elif b <= a:                                   # runs over midnight («20:49–01:08»)
+                b += 1440
+            spans.append((a, b, h))
+        for i, (a, b, h) in enumerate(spans):
+            if a <= minute < b:
+                nxt = spans[i + 1][2] if i + 1 < len(spans) else None
+                return (f"Сейчас у него {now.strftime('%H:%M')} — идёт {h['n']}-й дом ({h['theme']}) до {h['to']}"
+                        + (f"; следом {nxt['n']}-й ({nxt['theme']}) с {nxt['from']}" if nxt else "") + ".")
+        return f"Сейчас у него {now.strftime('%H:%M')} — сутки этой карты (от входа) уже прошли."
+
+    def period_block(self) -> str:
+        """The 30-day perspective - only when he asks about the week, the month, dates or the period."""
+        return ("ПЕРСПЕКТИВА НА 30 ДНЕЙ ОТ ЕГО ВХОДА (машина; даты и дома брать только отсюда; служебные пометки "
+                "машины вроде «для главы» или «не цитируй» — не для тебя, просто говори смысл своими словами):\n"
+                + self.srok) if self.srok else ""
 
     def days_block(self, text: str, today: date | None = None) -> str:
         """The machine's days he asked about (tomorrow, this week, the 20th, Friday...)."""
@@ -257,6 +298,7 @@ class EntryChart:
                          + ("секунда входа с сайта" if self.from_page else "секунды входа нет — беру начало разговора"))
             data = await _engine(self.moment, self.place)
             self.asc, self.srok, self.days = data.get("asc", ""), data.get("srok", ""), data.get("dni") or []
+            self.hours = house_hours(data.get("polka", ""))      # 14.11 (owner): the day divided by houses
             await notify(f"Карта входа посчитана: асцендент {self.asc}")
             self.state = "reading"
             await self._read(data.get("polka", ""), notify)
@@ -408,7 +450,7 @@ async def owner_view() -> list[dict]:
 
 
 _SNAP_FIELDS = ("state", "asc", "srok", "days", "notes", "started", "cost", "from_page", "done", "read_from",
-                "section_at", "last_news", "last_text", "chars", "finish", "tokens", "broken", "board")
+                "section_at", "last_news", "last_text", "chars", "finish", "tokens", "broken", "board", "hours")
 
 
 def _remote() -> bool:
@@ -455,6 +497,28 @@ async def read_alone(key: list, moment_iso: str, place: dict, from_page: bool) -
     await chart._run(note)
     await _snap_put(chart.key, chart.snapshot())
     return {"state": chart.state, "done": chart.done, "cost": chart.cost, "broken": chart.broken}
+
+
+_HOUR_ROW = re.compile(r"^\s*дом\s+(\d{1,2})\s+·\s+(\d\d:\d\d)[–-](\d\d:\d\d)(\s*\(уже завтра\))?\s+·\s+[^·]+·\s+(.+)$", re.M)
+
+
+def house_hours(polka: str) -> list[dict]:
+    """The day card's table «дом 1 · 07:51–10:45 · утро · сам человек…» from the machine's shelf."""
+    return [{"n": int(m.group(1)), "from": m.group(2), "to": m.group(3), "next_day": bool(m.group(4)),
+             "theme": m.group(5).strip()} for m in _HOUR_ROW.finditer(polka or "")]
+
+
+def _minutes(hhmm: str) -> int:
+    h, m = hhmm.split(":")
+    return int(h) * 60 + int(m)
+
+
+_PERIOD = re.compile(r"недел|месяц|месяч|период|перспектив|декабр|январ|ближайш|на днях|что (меня )?ждёт|"
+                     r"что будет|\d{1,2}[-–]?(го|е|ое)? (ноябр|декабр)|числ", re.I)
+
+
+def wants_period(text: str) -> bool:
+    return bool(_PERIOD.search((text or "").lower().replace("ё", "е").replace("ждет", "ждёт")))
 
 
 def _whole_sections(text: str) -> str:

@@ -83,7 +83,8 @@ def test_prompt_block_rules_and_progress():
     block = c.prompt_block()
     assert "13.11.2026 05:18" in block and "Ижевск" in block
     assert "без астрологических слов" in block and "разделе разборов" in block
-    assert "ещё дописываются" in block and "ПЕРСПЕКТИВА НА 30 ДНЕЙ" in block
+    assert "ещё дописываются" in block and "ПЕРСПЕКТИВА НА 30 ДНЕЙ" not in block     # 14.11: only when asked
+    assert "ПЕРСПЕКТИВА НА 30 ДНЕЙ" in c.period_block()
 
 
 def test_stage_tells_the_truth_and_forbids_inventions():
@@ -265,3 +266,31 @@ def test_the_reading_outlives_the_talk(monkeypatch):
         await c2.start(tell2)
         assert c2.state == "ready" and "уже готова" in board2[0] and len(spawned) == 1   # not read twice
     asyncio.run(scenario())
+
+
+HOURS_POLKA = """
+дом  1 · 07:51–10:45 · утро · сам человек, его облик и интерес
+дом  8 · 17:21–20:49 · вечер · чужое, кризис, глубина, общие деньги
+дом  9 · 20:49–01:08 · вечер · дальний путь, учение, вера, закон
+дом 10 · 01:08–04:09 (уже завтра) · ночь · дело на виду, цель, начальство, признание
+"""
+
+
+def test_his_day_by_houses_and_the_house_now():
+    """14.11 (owner): «чтобы он сразу ориентировался по времени, какие дома в какие часы идут»."""
+    c = E.EntryChart(datetime(2026, 11, 14, 3, 51, tzinfo=timezone.utc), PLACE)
+    c.hours = E.house_hours(HOURS_POLKA)
+    assert [h["n"] for h in c.hours] == [1, 8, 9, 10] and c.hours[3]["next_day"]
+    assert "дом  9 · 20:49–01:08 · дальний путь" in c.hours_table()
+    at = lambda iso: c.house_now(datetime.fromisoformat(iso))
+    assert "идёт 1-й дом" in at("2026-11-14T04:30:00+00:00")          # 08:30 Izhevsk
+    assert "идёт 9-й дом" in at("2026-11-14T20:30:00+00:00")          # 00:30 - over midnight
+    assert "идёт 10-й дом" in at("2026-11-14T22:00:00+00:00")         # 02:00 «уже завтра»
+    c.state = "counting"
+    assert "Сейчас у него" in c.live_line()
+    assert "ЕГО СУТКИ ПО ДОМАМ" in c.prompt_block() or not c.notes   # the table rides with the notes
+
+
+def test_the_30_days_only_when_asked():
+    assert E.wants_period("а что меня ждёт на этой неделе?") and E.wants_period("с 12 по 18 декабря")
+    assert not E.wants_period("как ты сегодня?")
