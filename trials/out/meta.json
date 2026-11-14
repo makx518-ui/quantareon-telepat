@@ -1,9 +1,0 @@
-{
- "model": "anthropic/claude-sonnet-5.5",
- "reader": "openrouter",
- "full_seconds": 436.2,
- "notes_seconds": 62.1,
- "polka_chars": 25486,
- "full_chars": 65426,
- "notes_chars": 7782
-}

@@ -1,8 +1,9 @@
-name: Deploy live avatar from zhivoy-avatar-13-11 (no secret sync)
+name: Deploy live avatar from main (code only, secrets untouched)
 on:
   push:
-    branches: [zhivoy-avatar-13-11]
-    paths: [".github/deploy-zhivoy-trigger"]
+    branches: [main]
+    paths: [".github/deploy-live-trigger"]
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
@@ -18,7 +19,7 @@ jobs:
       LIVE_URL: https://makx518--quantareon-telepat-web.modal.run
     steps:
       - uses: actions/checkout@v4
-        with: {ref: zhivoy-avatar-13-11}
+        with: {ref: main}
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
       - run: pip install "modal>=1.6,<2"
