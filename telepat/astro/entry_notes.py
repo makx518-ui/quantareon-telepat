@@ -409,7 +409,8 @@ def _row(who: str, day: str, c: "EntryChart") -> dict:
             "gotovo": c.done, "iz": len(_SECTIONS), "asc": c.asc, "cena_usd": c.cost,
             "zametki": c.notes, "srok": c.srok, "dney": len(c.days), "_t": c.started,
             "dlya_avatara": c.prompt_block(owner=True),    # word for word what the avatar is given
-            "razdely_sek": c.section_at, "pishet_sek": round(time.time() - c.read_from) if c.read_from else None,
+            "razdely_sek": c.section_at, "pishet_sek": (c.section_at[-1] if c.state in ("ready", "failed") and c.section_at
+                                         else round(time.time() - c.read_from) if c.read_from else None),
             "tishina_sek": round(time.time() - c.last_news) if c.read_from and c.state == "reading" else None,
             "simvolov": c.chars, "konec": c.finish, "tokeny": c.tokens, "oborvalos": c.broken,
             "seychas": c.live_line()}
