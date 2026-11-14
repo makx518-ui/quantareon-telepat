@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import secrets
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -214,13 +215,22 @@ def _public(z: dict, tz: ZoneInfo | None = None) -> dict:
     tz = tz or zone(z.get("tz"))
     start = _from_iso(z["start"]).astimezone(tz)
     out = {"nomer": z["nomer"], "start": z["start"], "kogda": start.strftime("%d.%m.%Y %H:%M"),
-           "minut": z["minut"], "cena": TARIFS[z["minut"]][1], "status": z["status"]}
+           "minut": z["minut"], "cena": TARIFS[z["minut"]][1], "status": z["status"], "imya": z.get("imya", "")}
     if z.get("konets"):
         out["konets"] = z["konets"]
     return out
 
 
-async def book(start_iso: str, minutes: int, tz_name: str | None, browser: str, *, owner: bool = False) -> dict:
+_NAME = re.compile(r"[^A-Za-zА-Яа-яЁё \-]")
+
+
+def clean_name(name: str | None) -> str:
+    """14.11 (owner): an optional «как к тебе обращаться» - letters, a space or a hyphen, up to 30."""
+    return " ".join(_NAME.sub("", str(name or "")).split())[:30]
+
+
+async def book(start_iso: str, minutes: int, tz_name: str | None, browser: str, *, owner: bool = False,
+               name: str | None = None) -> dict:
     if minutes not in TARIFS:
         raise ZapisError("bad_minutes")
     tz = zone(tz_name)
@@ -242,7 +252,7 @@ async def book(start_iso: str, minutes: int, tz_name: str | None, browser: str, 
         if not test_now and not _fits(db, _busy(db), start, minutes, tz, now):
             raise ZapisError("taken", 409)                    # someone was a second faster - choose another
         z = {"nomer": _nomer(db), "start": _iso(start), "minut": minutes, "tz": str(tz), "brauzer": browser,
-             "sozdana": _iso(now), "status": "zapisan", "vladelec": bool(owner)}
+             "sozdana": _iso(now), "status": "zapisan", "vladelec": bool(owner), "imya": clean_name(name)}
         db["zapisi"].append(z)
         await _save(db)
         return _public(z, tz)

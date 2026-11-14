@@ -313,7 +313,7 @@ async def zapis_book(request: Request) -> dict:
     try:
         minutes = int(body.get("minut") or 0)
         return await zapis.book(str(body.get("t") or ""), minutes, body.get("tz"), str(body.get("brauzer") or ""),
-                                owner=await _owner_of(body))
+                                owner=await _owner_of(body), name=body.get("imya"))
     except zapis.ZapisError as exc:
         _zapis_fail(exc)
     except ValueError:
@@ -568,6 +568,7 @@ async def voice_socket(websocket: WebSocket) -> None:
     owner = (params.get("owner") or "") == "1"
     talk_until = None
     talk_minutes = None
+    talk_name = ""
     if door.locked():                     # 14.11: the server's own lock - the «owner=1» mark alone is not enough
         who = door.check(params.get("pass"))
         if who is None:
@@ -585,6 +586,7 @@ async def voice_socket(websocket: WebSocket) -> None:
                 return
             talk_until = datetime.fromisoformat(talk["konets"])
             talk_minutes = int(talk.get("minut") or 0) or None
+            talk_name = str(talk.get("imya") or "")
 
     voice_session = VoiceSession(
         websocket,
@@ -596,6 +598,7 @@ async def voice_socket(websocket: WebSocket) -> None:
         owner=owner,
         talk_until=talk_until,
         talk_minutes=talk_minutes,
+        talk_name=talk_name,
         place=_voice_place(params),
         entry_iso=(params.get("vhod") or "")[:40] or None,   # 13.11: the second he entered the site
         entry_at=_entry_point(params),                         # 13.11: where the day card was built

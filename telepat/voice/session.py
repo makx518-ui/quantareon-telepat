@@ -222,12 +222,14 @@ class VoiceSession:
         entry_at: tuple[float, float] | None = None,
         talk_until: datetime | None = None,
         talk_minutes: int | None = None,
+        talk_name: str = "",
     ) -> None:
         self.websocket = websocket
         # 14.11 (owner): a paid consultation by booking - the talk lasts exactly the paid minutes;
         # a minute before the end the avatar gently warns, at the end he says goodbye (telepat/core/zapis.py)
         self.talk_until = talk_until
         self.talk_minutes = talk_minutes
+        self.talk_name = talk_name or ""      # 14.11 (owner): «если аватару приходит имя, он приветствует по имени»
         self._talk_timer: asyncio.Task | None = None
         self._itog = False            # 14.11: the next turn is the last-minute summary
         self._said_vy = False         # he speaks to the avatar on «вы» - the goodbye follows him
@@ -630,7 +632,8 @@ class VoiceSession:
             # 09.11 (owner): he appeared - he greets first, a ready phrase (on the admin page: by name)
             self._opened = True
             text = openers.pick(owner=self.owner, user_id=self.user_id,
-                                minutes=self.talk_minutes if self.talk_until is not None else None)
+                                minutes=self.talk_minutes if self.talk_until is not None else None,
+                                name=self.talk_name)
             try:
                 orchestrator.note_opener(session_id=self.session_id, user_id=self.user_id,
                                          language=self.language, text=text)
@@ -1043,7 +1046,8 @@ class VoiceSession:
     def _clock_tail(self) -> str:
         if self.talk_until is None or not self.talk_minutes:
             return ""
-        return " " + talk_clock(self.talk_minutes, self.talk_until)
+        return " " + talk_clock(self.talk_minutes, self.talk_until) + (
+            f" Его зовут {self.talk_name}." if self.talk_name else "")
 
     def _entry_meta(self, transcript: str) -> dict:
         if transcript and _VY.search(transcript) and not _TY.search(transcript):

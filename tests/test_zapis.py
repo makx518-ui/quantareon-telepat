@@ -192,3 +192,14 @@ def test_the_consultation_clock_and_opener():
     assert openers.pick(owner=False, user_id="x", minutes=15).startswith("Рад нашей встрече. У нас с тобой пятнадцать минут.")
     assert "тридцать минут" in openers.pick(owner=True, user_id="x", minutes=30)
     assert openers.pick(owner=True, user_id="x").startswith("Привет, Влад")
+
+
+def test_an_optional_name_greets_him(monkeypatch):
+    from telepat.voice import openers
+    monkeypatch.setattr(Z, "_now", at(datetime(2026, 11, 14, 5, 0, tzinfo=timezone.utc)))
+    run(Z.owner_set(on=True))
+    b = run(Z.book("2026-11-14T12:00:00+00:00", 15, MSK, "anya", name="  Анна<script> "))
+    assert b["imya"] == "Аннаscript"                                     # no markup gets through
+    assert Z.clean_name("Анна-Мария  Петрова 123!") == "Анна-Мария Петрова"
+    assert openers.pick(owner=False, user_id="x", minutes=15, name="Анна").startswith("Рад нашей встрече, Анна. У нас с тобой пятнадцать")
+    assert openers.pick(owner=False, user_id="x", minutes=15).startswith("Рад нашей встрече. У нас")
