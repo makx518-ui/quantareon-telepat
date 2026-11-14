@@ -216,3 +216,52 @@ def test_a_silent_sonnet_is_cut_off_and_never_left_at_reading(monkeypatch):
     asyncio.run(c._run(notify))
     assert c.state == "ready" and "оборвалось на 2 из 6" in told[-1] and "молчал 180" in told[-1]
     assert "Сонет написал только 2 из 6" in c.live_line() and "молчал" in c.live_line()
+
+
+def test_the_reading_outlives_the_talk(monkeypatch):
+    """14.11 (owner's test): the talk ended at «2 из 6» and the reading died with it. On Modal the reading is
+    its own job writing to the store; the talk only follows. Here the job runs in-process, the talk is cut."""
+    from telepat.core import avatar_brain
+    for k in [k for k in avatar_brain._memory if str(k).startswith("karta:")]:
+        avatar_brain._memory.pop(k)
+    E._CACHE.clear()
+    spawned = []
+
+    async def fake_engine(moment, place):
+        return {"ok": True, "asc": "Скорпион 19", "srok": "СРОК", "dni": [], "polka": "ПОЛКА"}
+
+    async def slow_read(self, polka, notify):
+        for i, h in enumerate(E._SECTIONS):
+            await asyncio.sleep(0.02)
+            self.notes = (self.notes + "\n" if self.notes else "") + "## " + h + "\nx"
+            self.done = i + 1
+            await notify(f"Сонет читает карту: готово разделов {i + 1} из 6")
+    monkeypatch.setattr(E, "_engine", fake_engine)
+    monkeypatch.setattr(E.EntryChart, "_read", slow_read)
+    monkeypatch.setattr(E, "_remote", lambda: True)
+
+    async def scenario():
+        async def spawn(key, chart):
+            spawned.append(key)
+            asyncio.create_task(E.read_alone(list(key), chart.moment.isoformat(), chart.place, chart.from_page))
+        monkeypatch.setattr(E, "_spawn", spawn)
+        board = []
+
+        async def tell(t):
+            board.append(t)
+        c = E.chart_for("vlad", PLACE, None)
+        task = c.start(tell)
+        await asyncio.sleep(0.05)
+        task.cancel()                                  # the talk is over (or killed) mid-reading
+        await asyncio.sleep(0.4)                       # the job reads on by itself
+        snap = await E._snap_get(c.key)
+        assert snap["state"] == "ready" and snap["done"] == 6 and len(spawned) == 1
+        E._CACHE.clear()                               # the server restarted
+        c2 = E.chart_for("vlad", PLACE, None)
+        board2 = []
+
+        async def tell2(t):
+            board2.append(t)
+        await c2.start(tell2)
+        assert c2.state == "ready" and "уже готова" in board2[0] and len(spawned) == 1   # not read twice
+    asyncio.run(scenario())

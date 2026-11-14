@@ -33,7 +33,9 @@ logger = logging.getLogger(__name__)
 
 ENGINE_URL = os.getenv("TELEPAT_ENGINE_URL", "https://voice.quantareon.com").rstrip("/")
 NOTES_MODEL = os.getenv("TELEPAT_ASTRO_NOTES_MODEL", "anthropic/claude-sonnet-5.5")
-NOTES_EFFORT = os.getenv("TELEPAT_ASTRO_NOTES_EFFORT", "high")
+# 14.11 (owner, after the probe of his own chart): medium - all six sections in ~40 s for ~$0.10, the same
+# substance as «high» (2 min, $0.23); a new name, so no old «high» setting can linger anywhere
+NOTES_EFFORT = os.getenv("TELEPAT_CHART_EFFORT", "medium")
 NOTES_MAX_TOKENS = int(os.getenv("TELEPAT_ASTRO_NOTES_MAX_TOKENS", "24000"))
 STALL_SECONDS = int(os.getenv("TELEPAT_ASTRO_NOTES_STALL_SECONDS", "180"))
 OPENROUTER = "https://openrouter.ai/api/v1/chat/completions"
@@ -106,6 +108,8 @@ class EntryChart:
         self.tokens = None
         self.broken = ""               # why the reading stopped before six sections, if it did
         self._task: asyncio.Task | None = None
+        self.key: tuple[str, str] = ("", "")   # (who, day) - the chart's name in the store
+        self.board: list[str] = []             # every line for the board, in order (the reader writes them)
 
     # ── where the work is now, in the words of the stages window on the owner's page
     def stage(self) -> str:
@@ -194,10 +198,55 @@ class EntryChart:
                 + "\n\n".join(_short_day(d["tekst"]) for d in chosen))
 
     # ── the work
+    # ── 14.11 (owner's test): the reading died with the talk («2 из 6» forever). On Modal it now runs as its
+    # own job (deploy/modal_app.py read_entry_chart) and writes every step to the store; the talk only
+    # follows it. A talk that ends, a closed page, a restarted server - the reading goes on to the end.
+    def snapshot(self) -> dict:
+        return {k: getattr(self, k) for k in _SNAP_FIELDS} | {"moment": self.moment.isoformat(), "place": self.place}
+
+    def apply(self, snap: dict) -> None:
+        for k in _SNAP_FIELDS:
+            if k in snap:
+                setattr(self, k, snap[k])
+
     def start(self, notify) -> asyncio.Task:
-        if self._task is None:
+        if _remote():                      # each talk follows with its own board; the reading is elsewhere
+            if self._task is not None and not self._task.done():
+                self._task.cancel()
+            self._task = asyncio.create_task(self._follow(notify))
+        elif self._task is None or self._task.done():
             self._task = asyncio.create_task(self._run(notify))
         return self._task
+
+    async def _follow(self, notify) -> None:
+        """The talk's side: take the reading from the store (start it if there is none), tell the board each
+        new step, stop when it is over. Nothing here can stop the reading itself."""
+        snap = await _snap_get(self.key)
+        if snap is None or snap.get("state") == "failed":
+            self.state, self.board = "counting", []
+            await _snap_put(self.key, self.snapshot())
+            await _spawn(self.key, self)
+            seen = 0
+        else:
+            self.apply(snap)
+            seen = len(self.board)
+            if self.state == "ready":
+                await notify("Карта входа: уже готова (Сонет прочитал)" + (f" · ${self.cost:.2f}" if self.cost else ""))
+                return
+            await notify(f"Карта входа: Сонет пишет, готово {self.done} из {len(_SECTIONS)}")
+        until = time.time() + 20 * 60
+        while time.time() < until:
+            snap = await _snap_get(self.key)
+            if snap:
+                self.apply(snap)
+                for line in self.board[seen:]:
+                    await notify(line)
+                seen = len(self.board)
+                if self.state in ("ready", "failed"):
+                    return
+            await asyncio.sleep(2)
+        self.state, self.broken = ("ready" if self.notes else "failed"), "чтение не закончилось за 20 минут"
+        await notify("Карта входа: " + self.broken)
 
     async def _run(self, notify) -> None:
         try:
@@ -341,6 +390,11 @@ async def _keep(chart: "EntryChart") -> None:
 async def owner_view() -> list[dict]:
     """14.11 (owner): «проверь настоящую карту» - the charts the server holds now and the last kept ones."""
     from telepat.core import avatar_brain
+    for c in list(_CACHE.values()):                   # the reading runs as its own job: take its latest step
+        if _remote() and c.state not in ("ready", "failed"):
+            snap = await _snap_get(c.key)
+            if snap:
+                c.apply(snap)
     rows = [_row(who, day, c) for (who, day), c in _CACHE.items()]
     try:
         store = avatar_brain._store()
@@ -350,6 +404,56 @@ async def owner_view() -> list[dict]:
     seen = {(r["kto"], r["vhod"]) for r in rows}
     rows += [r for r in kept if (r.get("kto"), r.get("vhod")) not in seen]
     return sorted(rows, key=lambda r: r.get("_t") or 0, reverse=True)
+
+
+_SNAP_FIELDS = ("state", "asc", "srok", "days", "notes", "started", "cost", "from_page", "done", "read_from",
+                "section_at", "last_news", "last_text", "chars", "finish", "tokens", "broken", "board")
+
+
+def _remote() -> bool:
+    return bool(os.getenv("MODAL_TASK_ID")) and os.getenv("TELEPAT_CHART_REMOTE", "1") != "0"
+
+
+def _snap_name(key: tuple[str, str]) -> str:
+    return "karta:" + key[0] + ":" + key[1]
+
+
+async def _snap_get(key: tuple[str, str]) -> dict | None:
+    from telepat.core import avatar_brain
+    store = avatar_brain._store()
+    try:
+        value = await store.get.aio(_snap_name(key)) if store is not None else avatar_brain._memory.get(_snap_name(key))
+    except Exception:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+async def _snap_put(key: tuple[str, str], snap: dict) -> None:
+    from telepat.core import avatar_brain
+    store = avatar_brain._store()
+    if store is not None:
+        await store.put.aio(_snap_name(key), snap)
+    else:
+        avatar_brain._memory[_snap_name(key)] = snap
+
+
+async def _spawn(key: tuple[str, str], chart: "EntryChart") -> None:
+    import modal
+    fn = modal.Function.from_name(os.getenv("TELEPAT_MODAL_APP", "quantareon-telepat"), "read_entry_chart")
+    await fn.spawn.aio(list(key), chart.moment.isoformat(), chart.place, chart.from_page)
+
+
+async def read_alone(key: list, moment_iso: str, place: dict, from_page: bool) -> dict:
+    """The reading as its own job: every step goes to the store, so any talk can follow it."""
+    chart = EntryChart(datetime.fromisoformat(moment_iso), place)
+    chart.key, chart.from_page = (str(key[0]), str(key[1])), bool(from_page)
+
+    async def note(line: str) -> None:
+        chart.board.append(line)
+        await _snap_put(chart.key, chart.snapshot())
+    await chart._run(note)
+    await _snap_put(chart.key, chart.snapshot())
+    return {"state": chart.state, "done": chart.done, "cost": chart.cost, "broken": chart.broken}
 
 
 def _whole_sections(text: str) -> str:
@@ -394,6 +498,7 @@ def chart_for(user_id: str | None, place: dict | None, entry_iso: str | None) ->
         return known
     chart = EntryChart(moment, place)
     chart.from_page = bool(entry_iso) and abs((moment - datetime.now(timezone.utc)).total_seconds()) > 1
+    chart.key = (str(key[0]), str(key[1]))
     _CACHE[key] = chart
     return chart
 

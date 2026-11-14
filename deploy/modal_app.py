@@ -27,6 +27,14 @@ def web():
     return fastapi_app
 
 
+@app.function(image=cpu_image, secrets=provider_secrets, timeout=900)
+async def read_entry_chart(key: list, moment_iso: str, place: dict, from_page: bool) -> dict:
+    """14.11 (owner): the entry chart reading as its own job - a talk that ends no longer kills it."""
+    from telepat.astro import entry_notes
+
+    return await entry_notes.read_alone(key, moment_iso, place, from_page)
+
+
 @app.function(
     image=cpu_image,
     secrets=provider_secrets,

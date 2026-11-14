@@ -986,17 +986,16 @@ class VoiceSession:
         if self._entry is None:
             board("нет — не известно, где ты (колесо на сайте не дало города и координат)")
             return
-        if self._entry.state in ("ready", "reading", "counting"):
-            self._trace("entry chart already at hand", self._entry.state)
-            # 14.11 (owner): «на табло про карту ничего не было» - the board says it too
-            words = {"ready": "уже готова с прошлого захода (Сонет прочитал)", "reading": "Сонет ещё пишет заметки",
-                     "counting": "машина ещё считает"}[self._entry.state]
-            board(words + (f" · ${self._entry.cost:.2f}" if self._entry.cost else ""))
-            return
-
         async def tell(text: str) -> None:
             self._trace("entry chart", text)
             await self._send_quiet({"type": "tool", "text": text})
+        if self._entry.state == "ready":
+            self._trace("entry chart already at hand", self._entry.state)
+            board("уже готова с прошлого захода (Сонет прочитал)" + (f" · ${self._entry.cost:.2f}" if self._entry.cost else ""))
+            return
+        if self._entry.state in ("reading", "counting"):
+            # 14.11: the reading goes on by itself; this talk just follows it (and tells the board each step)
+            self._trace("entry chart already at hand", self._entry.state)
         self._entry.start(tell)
 
     def on_paid(self) -> None:
