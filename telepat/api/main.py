@@ -429,7 +429,7 @@ class GhostSwitchRequest(BaseModel):
 
 @app.get("/ghost")
 async def ghost_get() -> dict:
-    """13.11 (owner): is the site's ghost on for visitors (21:00-06:00 by their clock, once a night)."""
+    """13.11 (owner): is the site's ghost on for visitors (21:00-09:00 by their clock, once a night)."""
     from telepat.core import ghost_switch
     return {"on": await ghost_switch.get_on()}
 

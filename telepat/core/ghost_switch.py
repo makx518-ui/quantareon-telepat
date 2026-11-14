@@ -3,7 +3,7 @@
 The owner presses «вкл» or «выкл» in the row of his admin chat window. The choice is kept on this server
 in the same Modal Dict as the avatar brain, so it holds for everyone, on every device and after a deploy.
 Only the owner can switch: the request carries his admin key, checked exactly like the brain switch.
-When it is on, visitors see the ghost from 21:00 to 06:00 by their own clock, once a night
+When it is on, visitors see the ghost from 21:00 to 09:00 (14.11; was 06:00) by their own clock, once a night
 (the site decides the time; the server only says on/off).
 """
 
