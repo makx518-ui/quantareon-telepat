@@ -40,7 +40,7 @@ NOTES_MAX_TOKENS = int(os.getenv("TELEPAT_ASTRO_NOTES_MAX_TOKENS", "24000"))
 STALL_SECONDS = int(os.getenv("TELEPAT_ASTRO_NOTES_STALL_SECONDS", "180"))
 OPENROUTER = "https://openrouter.ai/api/v1/chat/completions"
 _METHOD_DIR = Path(__file__).resolve().parent / "method"
-_SECTIONS = ("КОСМОГРАММА", "КАРМИЧЕСКАЯ ОСЬ", "СЦЕНАРИЙ МОМЕНТА", "СЦЕНАРИЙ ДНЯ", "СЦЕНАРИЙ НЕДЕЛИ И МЕСЯЦА",
+_SECTIONS = ("КОСМОГРАММА", "КАРМИЧЕСКАЯ ОСЬ", "ЛУНА — ЭМОЦИОНАЛЬНЫЙ ФОН", "СЦЕНАРИЙ МОМЕНТА", "СЦЕНАРИЙ ДНЯ", "СЦЕНАРИЙ НЕДЕЛИ И МЕСЯЦА",
              "ПЛАНЕТЫ", "СФЕРЫ", "ПСИХОЛОГИЧЕСКИЙ ПОРТРЕТ И ПОДХОД", "ЕСЛИ РАЗГОВОР ПОЙДЁТ О")
 
 # one visitor, one day -> one reading (the container keeps it while it lives; the engine caches the machine too)
@@ -142,7 +142,33 @@ class EntryChart:
 
     def live_line(self, owner: bool = False) -> str:
         hour = self.house_now()
-        return self._live_state(owner) + ((" " + hour) if hour else "")
+        moon = self.moon_now()
+        return self._live_state(owner) + ((" " + hour) if hour else "") + ((" " + moon) if moon else "")
+
+    def moon_now(self, now: datetime | None = None) -> str:
+        """14.11 (owner): «по Луне он ориентируется по его настроению» - the Moon of this very minute: degree,
+        its meaning (Код-360), the root house it walks and till when, and the next Moon events of the day."""
+        tz = ZoneInfo(self.place.get("tz") or "Europe/Samara")
+        now = (now or datetime.now(timezone.utc)).astimezone(tz)
+        parts = []
+        try:
+            from telepat.astro import sky
+            from telepat.astro.engine import kod360
+            sky._ready()
+            lon = sky._pos(sky._jd(now), sky.swe.MOON)[0]
+            code = kod360.code_by_abs(lon)
+            sign = int(lon // 30)
+            parts.append(f"Луна {int(lon % 30) + 1}-й градус {sky.SIGNS_OF[sign]} [{code['tag']}]: "
+                         f"{code['суть'].rstrip('.')}")
+        except Exception:
+            pass
+        span = _moon_span(self.srok, self.moment, now)
+        if span:
+            parts.append(span)
+        nxt = _moon_next(self.days, now)
+        if nxt:
+            parts.append("ближайшее: " + nxt)
+        return ("ЭМОЦИОНАЛЬНЫЙ ФОН СЕЙЧАС: " + "; ".join(parts) + ".") if parts else ""
 
     def _live_state(self, owner: bool = False) -> str:
         """14.11 (owner's test): Qwen said «Сонет дочитал все шесть разделов» while 0 of 6 were written - a short
@@ -323,6 +349,9 @@ class EntryChart:
                 {"role": "user", "content": "ПОЛНАЯ ПОЛОЧКА МАШИНЫ:\n\n" + polka
                  + ("\n\nПЕРСПЕКТИВА НА 30 ДНЕЙ ОТ ЕГО ВХОДА (машина):\n" + with_weekdays(self.srok, self.moment)
                     if self.srok else "")
+                 + ("\n\nСЕГОДНЯ И ЗАВТРА ПО ЧАСАМ (машина: события Луны со временем и смыслом градусов):\n"
+                    + "\n\n".join(_with_weekday_title(_moon_day(d.get("tekst", "")), d) for d in self.days[:2])
+                    if self.days else "")
                  + "\n\n" + load_prompt("astro_notes.md")},
             ],
         }
@@ -521,6 +550,69 @@ def with_weekdays(text: str, start: datetime) -> str:
         except ValueError:
             return m.group(0)
     return re.sub(r"(?<![\d.°'])(\d{2})\.(\d{2})(?![\d.°'])", put, text or "")   # not orbs like 10.05°
+
+
+_MOON_HOUSE = re.compile(r"(\d{2})\.(\d{2})(?: \(\S+\))? (\d{2}):(\d{2}) – (\d{2})\.(\d{2})(?: \(\S+\))? (\d{2}):(\d{2}) · "
+                         r"Луна (?:в|во) (\S+) доме корня \(([^)]*)\)")
+_MOON_EVENT = re.compile(r"☽ (\d{2})\.(\d{2}) (\d{2}):(\d{2}) · (Луна [^—\n]+?)\s+—")
+_MOON_SENSE = re.compile(r"СМЫСЛ ПО ГРАДУСАМ: (.+?)(?:\n|$)")
+
+
+def _local(start: datetime, tz, d: int, mo: int, h: int, mi: int) -> datetime:
+    year = start.year + (1 if mo < start.astimezone(tz).month - 1 else 0)
+    return datetime(year, mo, d, h, mi, tzinfo=tz)
+
+
+_ORD = {w + "ом": (w + "ому", n) for w, n in (("перв", "первый"), ("втор", "второй"), ("пят", "пятый"),
+                                             ("шест", "шестой"), ("седьм", "седьмой"), ("восьм", "восьмой"),
+                                             ("девят", "девятый"), ("десят", "десятый"), ("одиннадцат", "одиннадцатый"),
+                                             ("двенадцат", "двенадцатый"))}
+_ORD["третьем"] = ("третьему", "третий")
+_ORD["четвёртом"] = ("четвёртому", "четвёртый")
+
+
+def _moon_span(srok: str, start: datetime, now: datetime) -> str:
+    """«идёт по 2-му дому корня (деньги, ресурсы, своё) до вс 15:32, потом — 3-й (слово…)» from the 30 days."""
+    spans = [(_local(start, now.tzinfo, int(m[1]), int(m[2]), int(m[3]), int(m[4])),
+              _local(start, now.tzinfo, int(m[5]), int(m[6]), int(m[7]), int(m[8])), m[9], m[10])
+             for m in _MOON_HOUSE.finditer(srok or "")]
+    for i, (a, b, house, theme) in enumerate(spans):
+        if a <= now < b:
+            nxt = spans[i + 1] if i + 1 < len(spans) else None
+            till = f"{_WD[b.weekday()]} {b.strftime('%d.%m %H:%M')}"
+            return (f"идёт по {_ORD.get(house, (house, house))[0]} дому корня ({theme}) до {till}"
+                    + (f", потом — {_ORD.get(nxt[2], (nxt[2], nxt[2]))[1]} дом ({nxt[3]})" if nxt else ""))
+    return ""
+
+
+def _moon_next(days: list[dict], now: datetime, limit: int = 2) -> str:
+    """The next Moon events by the clock (from the machine's days), with what the degrees mean."""
+    out = []
+    for day in days[:3]:
+        text = day.get("tekst", "")
+        for m in _MOON_EVENT.finditer(text):
+            when = _local(now, now.tzinfo, int(m[1]), int(m[2]), int(m[3]), int(m[4]))
+            if when <= now:
+                continue
+            sense = _MOON_SENSE.search(text[m.end():m.end() + 2500])
+            together = ""
+            if sense and "ВМЕСТЕ:" in sense[1]:
+                together = sense[1].split("ВМЕСТЕ:", 1)[1].strip()
+            out.append(f"{'сегодня' if when.date() == now.date() else _WD[when.weekday()]} в {when.strftime('%H:%M')} — "
+                       f"{m[5].strip()}" + (f" ({together})" if together else ""))
+            if len(out) >= limit:
+                return "; ".join(out)
+    return "; ".join(out)
+
+
+def _moon_day(text: str) -> str:
+    """A machine day for Sonnet's Moon section: the Moon's house and its events with time and degree meanings."""
+    keep = []
+    for line in (text or "").splitlines():
+        s = line.strip()
+        if s.startswith(("ДЕНЬ ", "Луна:", "⟦", "ФАКТ МАШИНЫ", "◆ СМЫСЛ ПО ГРАДУСАМ")) and ("Луна" in s or s.startswith("ДЕНЬ ")):
+            keep.append(s if len(s) <= 900 else s[:900].rsplit(" ", 1)[0] + "…")
+    return "\n".join(keep)
 
 
 def _minutes(hhmm: str) -> int:

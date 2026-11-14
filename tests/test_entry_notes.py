@@ -91,11 +91,11 @@ def test_stage_tells_the_truth_and_forbids_inventions():
     c = E.EntryChart(datetime(2026, 11, 13, 1, 18, tzinfo=timezone.utc), PLACE)
     c.notes, c.state, c.done = "## СУТЬ\nx\n## СФЕРЫ\ny", "reading", 2
     block = c.prompt_block(owner=True)
-    assert "Сонет пишет заметки" in c.live_line(owner=True) and "готово 2 из 9" in c.live_line(owner=True)
+    assert "Сонет пишет заметки" in c.live_line(owner=True) and "готово 2 из 10" in c.live_line(owner=True)
     assert "окно этапов" in block and "Сонет прочитал карту входа" in block
     assert "ни колёс" in block and "дни до входа" in block
     c.state, c.notes = "ready", "\n".join("## " + h + "\nx" for h in E._SECTIONS)
-    assert "Сонет прочитал все 9 разделов" in c.live_line(owner=True) and "заметки готовы" in c.live_line()
+    assert "Сонет прочитал все 10 разделов" in c.live_line(owner=True) and "заметки готовы" in c.live_line()
 
 
 def test_run_flow_with_fake_engine_and_sonnet(monkeypatch):
@@ -133,7 +133,7 @@ def test_run_flow_engine_down(monkeypatch):
     monkeypatch.setattr(E, "_engine", broken)
     c = E.EntryChart(datetime(2026, 11, 13, 1, 18, tzinfo=timezone.utc), PLACE)
     asyncio.run(c._run(notify))
-    assert c.state == "failed" and "оборвалось на 0 из 9" in told[-1] and "502" in c.broken
+    assert c.state == "failed" and "оборвалось на 0 из 10" in told[-1] and "502" in c.broken
     block = c.prompt_block(owner=True)
     assert "не удалось" in c.live_line(owner=True) and "заметок по небу нет" in c.live_line() and "ЗНАНИЕ О СОБЕСЕДНИКЕ" not in block
 
@@ -174,12 +174,12 @@ def test_live_line_says_exactly_what_is_ready():
     assert "ни одного раздела ещё нет" in c.live_line() and "Полной картины у тебя нет" in c.live_line()
     c.notes = "## КОСМОГРАММА\nx\n## КАРМИЧЕСКАЯ ОСЬ\ny"
     line = c.live_line(owner=True)
-    assert "готово 2 из 9" in line and "готовы: КОСМОГРАММА, КАРМИЧЕСКАЯ ОСЬ" in line and "ещё нет: СЦЕНАРИЙ МОМЕНТА" in line
+    assert "готово 2 из 10" in line and "готовы: КОСМОГРАММА, КАРМИЧЕСКАЯ ОСЬ" in line and "ещё нет: ЛУНА — ЭМОЦИОНАЛЬНЫЙ ФОН" in line
     assert "прошлых разговорах — устарело" in line and "Сонет" not in c.live_line()
     c.state = "ready"
-    assert "только 2 из 9" in c.live_line()                         # ended early: said plainly
+    assert "только 2 из 10" in c.live_line()                         # ended early: said plainly
     c.notes = "\n".join("## " + h + "\nx" for h in E._SECTIONS)
-    assert "Сонет прочитал все 9 разделов" in c.live_line(owner=True)
+    assert "Сонет прочитал все 10 разделов" in c.live_line(owner=True)
     assert "Сейчас:" not in c.prompt_block(owner=True)             # the big block stays the same (cached)
 
 
@@ -214,8 +214,8 @@ def test_a_silent_sonnet_is_cut_off_and_never_left_at_reading(monkeypatch):
     monkeypatch.setattr(E.EntryChart, "_read", stuck_read)
     c = E.EntryChart(datetime(2026, 11, 14, 3, 51, tzinfo=timezone.utc), PLACE)
     asyncio.run(c._run(notify))
-    assert c.state == "ready" and "оборвалось на 2 из 9" in told[-1] and "молчал 180" in told[-1]
-    assert "только 2 из 9" in c.live_line(owner=True) and "молчал" in c.live_line(owner=True)
+    assert c.state == "ready" and "оборвалось на 2 из 10" in told[-1] and "молчал 180" in told[-1]
+    assert "только 2 из 10" in c.live_line(owner=True) and "молчал" in c.live_line(owner=True)
 
 
 def test_the_reading_outlives_the_talk(monkeypatch):
@@ -306,3 +306,16 @@ def test_no_web_search_about_the_chart():
     text, marks = W.take_marks("Сейчас гляну. [[поиск: статус обработки карты входа Сонетом]]")
     assert marks == [] and "[[" not in text
     assert W.take_marks("[[поиск: курс биткоина]]")[1] == [("web", "курс биткоина")]
+
+
+def test_the_moon_of_the_minute_from_the_machine():
+    """14.11 (owner): «по Луне он ориентируется по его настроению» - its root house till when, and what comes next."""
+    srok = ("  14.11 07:51 – 15.11 15:32 · Луна во втором доме корня (деньги, ресурсы, своё) · Луна в знаке Козерог\n"
+            "  15.11 15:32 – 19.11 02:43 · Луна в третьем доме корня (слово, дорога рядом) · Луна в знаке Водолей\n")
+    day = {"den": "14 ноября 2026", "tekst": "ДЕНЬ 1\n⟦2⟧ ☽ 14.11 20:42 · Луна секстиль Солнце корня — событие дня\n"
+           "◆ СМЫСЛ ПО ГРАДУСАМ: x ‖ ВМЕСТЕ: «видимая потеря» открывает дверь к «идеал»\n"}
+    c = E.EntryChart(datetime(2026, 11, 14, 3, 51, tzinfo=timezone.utc), PLACE)
+    c.srok, c.days = srok, [day]
+    line = c.moon_now(datetime(2026, 11, 14, 12, 30, tzinfo=timezone.utc))
+    assert "по второму дому корня (деньги, ресурсы, своё) до вс 15.11 15:32" in line and "потом — третий дом" in line
+    assert "сегодня в 20:42 — Луна секстиль Солнце корня («видимая потеря» открывает дверь к «идеал»)" in line
