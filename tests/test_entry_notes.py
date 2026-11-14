@@ -94,7 +94,7 @@ def test_stage_tells_the_truth_and_forbids_inventions():
     assert "Сонет пишет заметки" in c.live_line() and "готово 2 из 6" in c.live_line()
     assert "окно этапов" in block and "Сонет прочитал карту входа" in block
     assert "ни колёс, ни картинок" in block and "дни до входа" in block
-    c.state = "ready"
+    c.state, c.notes = "ready", "\n".join("## " + h + "\nx" for h in E._SECTIONS)
     assert "Сонет прочитал все 6 разделов" in c.live_line()
 
 
@@ -133,7 +133,7 @@ def test_run_flow_engine_down(monkeypatch):
     monkeypatch.setattr(E, "_engine", broken)
     c = E.EntryChart(datetime(2026, 11, 13, 1, 18, tzinfo=timezone.utc), PLACE)
     asyncio.run(c._run(notify))
-    assert c.state == "failed" and "не удалось" in told[-1]
+    assert c.state == "failed" and "оборвалось на 0 из 6" in told[-1] and "502" in c.broken
     block = c.prompt_block(owner=True)
     assert "не удалось" in c.live_line() and "ЗНАНИЕ О СОБЕСЕДНИКЕ" not in block
 
@@ -177,6 +177,8 @@ def test_live_line_says_exactly_what_is_ready():
     assert "готово 2 из 6" in line and "готовы разделы: СУТЬ, СФЕРЫ" in line and "ещё нет: КЛЮЧЕВЫЕ" in line
     assert "прошлых разговорах — устарело" in line
     c.state = "ready"
+    assert "Сонет написал только 2 из 6" in c.live_line()          # ended early: said plainly
+    c.notes = "\n".join("## " + h + "\nx" for h in E._SECTIONS)
     assert "Сонет прочитал все 6 разделов" in c.live_line()
     assert "Сейчас:" not in c.prompt_block(owner=True)             # the big block stays the same (cached)
 
@@ -192,3 +194,25 @@ def test_live_line_goes_last_near_his_words():
         return
     i = next(k for k, m in enumerate(msgs) if m["content"].startswith("КАРТА ВХОДА СЕЙЧАС"))
     assert i > 2
+
+
+def test_a_silent_sonnet_is_cut_off_and_never_left_at_reading(monkeypatch):
+    """14.11 (owner's test): the reading stood at «2 из 6» for 8 minutes - now silence ends it, with the reason."""
+    told = []
+
+    async def notify(t):
+        told.append(t)
+
+    async def fake_engine(moment, place):
+        return {"ok": True, "asc": "Скорпион 19", "srok": "СРОК", "dni": [], "polka": "ПОЛКА"}
+
+    async def stuck_read(self, polka, notify):
+        self.notes, self.done = "## СУТЬ\nx\n## СФЕРЫ\ny", 2
+        self.broken = "Сонет молчал 180 сек (нет ни байта от OpenRouter)"
+        raise RuntimeError(self.broken)
+    monkeypatch.setattr(E, "_engine", fake_engine)
+    monkeypatch.setattr(E.EntryChart, "_read", stuck_read)
+    c = E.EntryChart(datetime(2026, 11, 14, 3, 51, tzinfo=timezone.utc), PLACE)
+    asyncio.run(c._run(notify))
+    assert c.state == "ready" and "оборвалось на 2 из 6" in told[-1] and "молчал 180" in told[-1]
+    assert "Сонет написал только 2 из 6" in c.live_line() and "молчал" in c.live_line()

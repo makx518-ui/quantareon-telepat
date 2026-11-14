@@ -35,6 +35,7 @@ ENGINE_URL = os.getenv("TELEPAT_ENGINE_URL", "https://voice.quantareon.com").rst
 NOTES_MODEL = os.getenv("TELEPAT_ASTRO_NOTES_MODEL", "anthropic/claude-sonnet-5.5")
 NOTES_EFFORT = os.getenv("TELEPAT_ASTRO_NOTES_EFFORT", "high")
 NOTES_MAX_TOKENS = int(os.getenv("TELEPAT_ASTRO_NOTES_MAX_TOKENS", "24000"))
+STALL_SECONDS = int(os.getenv("TELEPAT_ASTRO_NOTES_STALL_SECONDS", "180"))
 OPENROUTER = "https://openrouter.ai/api/v1/chat/completions"
 _METHOD_DIR = Path(__file__).resolve().parent / "method"
 _SECTIONS = ("СУТЬ", "СФЕРЫ", "КЛЮЧЕВЫЕ ТОЧКИ И СВЯЗИ", "СЕГОДНЯ ПО ЧАСАМ", "ЗАЦЕПКИ НА НЕДЕЛЮ И МЕСЯЦ",
@@ -94,6 +95,16 @@ class EntryChart:
         self.cost = None
         self.from_page = False         # the entry second came from the site (the day card's one)
         self.done = 0                  # Sonnet's whole sections so far (of six)
+        # 14.11 (owner's test): the reading stood at «2 из 6» for 8 minutes and nobody could tell why -
+        # now every step leaves a trace: when each section came, the last word from Sonnet, why it ended
+        self.read_from = 0.0           # when Sonnet's reading began
+        self.section_at: list[float] = []   # seconds from the start of the reading to each whole section
+        self.last_news = 0.0           # the last bytes from OpenRouter (any: thinking, text, keep-alive)
+        self.last_text = 0.0           # the last real words of the notes
+        self.chars = 0
+        self.finish = ""               # how the answer ended: stop / length (ran out of tokens) / ...
+        self.tokens = None
+        self.broken = ""               # why the reading stopped before six sections, if it did
         self._task: asyncio.Task | None = None
 
     # ── where the work is now, in the words of the stages window on the owner's page
@@ -131,7 +142,7 @@ class EntryChart:
         """14.11 (owner's test): Qwen said «Сонет дочитал все шесть разделов» while 0 of 6 were written - the
         state sat deep in a long block and an old talk said «дочитал». Now it is a short line right before his
         words, and it says plainly what the avatar has and what it does not."""
-        have = [h.strip() for h in re.findall(r"^## (.+)$", self.notes or "", flags=re.M)]
+        have = [h.strip().rstrip("…. ") for h in re.findall(r"^## (.+)$", self.notes or "", flags=re.M)]
         missing = [x for x in _SECTIONS if x not in have]
         head = "КАРТА ВХОДА СЕЙЧАС (верь только этой строке; что ты говорил про карту в прошлых разговорах — устарело): "
         if self.state in ("new", "counting"):
@@ -143,6 +154,10 @@ class EntryChart:
             return (head + f"Сонет пишет заметки, готово {len(have)} из {len(_SECTIONS)} — {got}. Полной картины у тебя НЕТ: "
                     "не говори «всё готово», «дочитал», «вижу всю карту». Опирайся только на готовые разделы"
                     + (" и перспективу на 30 дней." if self.srok else "."))
+        if missing:
+            return (head + f"Сонет написал только {len(have)} из {len(_SECTIONS)} разделов ("
+                    + ", ".join(have) + "), дальше оборвалось — " + (self.broken or "без причины")
+                    + ". Разделов " + ", ".join(missing) + " у тебя нет: так и скажи, если спросят.")
         return head + f"готова: Сонет прочитал все {len(_SECTIONS)} разделов, они у тебя выше."
 
     # ── the knowledge given to the avatar on every turn
@@ -199,11 +214,16 @@ class EntryChart:
             await notify("Сонет прочитал карту входа" + (f" · ${self.cost:.2f}" if self.cost else ""))
             await _keep(self)
         except asyncio.CancelledError:
+            self.broken = "чтение прервано сервером"                 # never stuck at «reading» again
+            self.state = "failed" if not self.notes else "ready"
+            asyncio.get_event_loop().create_task(_keep(self))
             raise
         except Exception as exc:
             self.state = "failed" if not self.notes else "ready"
+            self.broken = self.broken or (type(exc).__name__ + ": " + str(exc)[:160])
             logger.warning("Entry chart failed: %s: %s", type(exc).__name__, str(exc)[:200])
-            await notify("Карта входа: не удалось (" + type(exc).__name__ + ")")
+            await notify(f"Карта входа: оборвалось на {self.done} из {len(_SECTIONS)} — {self.broken}")
+            await _keep(self)
 
     async def _read(self, polka: str, notify) -> None:
         body = {
@@ -221,10 +241,23 @@ class EntryChart:
         headers = {"Authorization": "Bearer " + os.environ["OPENROUTER_API_KEY"].strip(),
                    "X-Title": "Quantareon avatar entry notes", "HTTP-Referer": "https://quantareon.com"}
         text, told = "", 0
+        self.read_from = self.last_news = self.last_text = time.time()
         async with httpx.AsyncClient(timeout=httpx.Timeout(900.0, connect=10.0)) as client:
             async with client.stream("POST", OPENROUTER, headers=headers, json=body) as response:
                 response.raise_for_status()
-                async for line in response.aiter_lines():
+                lines = response.aiter_lines().__aiter__()
+                while True:
+                    try:                                  # silence from OpenRouter: give up after STALL_SECONDS
+                        line = await asyncio.wait_for(lines.__anext__(), STALL_SECONDS)
+                    except StopAsyncIteration:
+                        break
+                    except asyncio.TimeoutError:
+                        self.broken = f"Сонет молчал {STALL_SECONDS} сек (нет ни байта от OpenRouter)"
+                        raise RuntimeError(self.broken)
+                    self.last_news = time.time()
+                    if self.notes and time.time() - self.last_text > STALL_SECONDS:
+                        self.broken = f"Сонет {STALL_SECONDS} сек не писал ни слова (только служебные сигналы)"
+                        raise RuntimeError(self.broken)
                     if not line.startswith("data:"):
                         continue
                     raw = line[5:].strip()
@@ -236,10 +269,14 @@ class EntryChart:
                         continue
                     if chunk.get("usage"):
                         self.cost = chunk["usage"].get("cost")
+                        self.tokens = {k: chunk["usage"].get(k) for k in ("prompt_tokens", "completion_tokens")}
                     for choice in chunk.get("choices") or []:
                         piece = (choice.get("delta") or {}).get("content") or ""
                         if piece:
                             text += piece
+                            self.last_text, self.chars = time.time(), len(text)
+                        if choice.get("finish_reason"):
+                            self.finish = str(choice["finish_reason"])
                     # a section is whole when the next heading has begun
                     whole = _whole_sections(text)
                     if whole and len(whole) > len(self.notes):
@@ -247,9 +284,17 @@ class EntryChart:
                         done = whole.count("\n## ") + (1 if whole.startswith("## ") else 0)
                         if done > told:
                             told = self.done = done
+                            self.section_at.append(round(time.time() - self.read_from))
                             await notify(f"Сонет читает карту: готово разделов {done} из {len(_SECTIONS)}")
+                            await _keep(self)            # progress survives a sleeping or restarted server
         self.notes = text.strip()
-        self.done = len(_SECTIONS) if self.notes else self.done
+        self.section_at.append(round(time.time() - self.read_from))
+        have = len(re.findall(r"^## ", self.notes, flags=re.M))
+        self.done = have
+        if self.finish == "length":
+            self.broken = f"у Сонета кончились токены (лимит {NOTES_MAX_TOKENS}) на разделе {have} из {len(_SECTIONS)}"
+        elif have < len(_SECTIONS):
+            self.broken = f"Сонет закончил на {have} из {len(_SECTIONS)} разделов"
         if not self.notes:
             raise RuntimeError("Sonnet returned no notes")
 
@@ -267,7 +312,11 @@ def _row(who: str, day: str, c: "EntryChart") -> dict:
             "gorod": c.place.get("city") or "", "s_saita": c.from_page, "sostoyanie": c.state,
             "gotovo": c.done, "iz": len(_SECTIONS), "asc": c.asc, "cena_usd": c.cost,
             "zametki": c.notes, "srok": c.srok, "dney": len(c.days), "_t": c.started,
-            "dlya_avatara": c.prompt_block(owner=True)}    # word for word what the avatar is given
+            "dlya_avatara": c.prompt_block(owner=True),    # word for word what the avatar is given
+            "razdely_sek": c.section_at, "pishet_sek": round(time.time() - c.read_from) if c.read_from else None,
+            "tishina_sek": round(time.time() - c.last_news) if c.read_from and c.state == "reading" else None,
+            "simvolov": c.chars, "konec": c.finish, "tokeny": c.tokens, "oborvalos": c.broken,
+            "seychas": c.live_line()}
 
 
 _KEPT = "karty_vhoda"     # the last finished charts, kept in the brain's Modal Dict (the server sleeps after 10 min)
