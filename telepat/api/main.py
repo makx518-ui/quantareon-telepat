@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import logging
 import os
+from datetime import datetime
 
 from contextlib import asynccontextmanager
 
@@ -41,7 +43,9 @@ from telepat.security.rate_limit import (
 )
 from telepat.voice.session import VoiceSession
 from telepat.avatar import anam
-from telepat.core import door
+from telepat.core import door, zapis
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -226,8 +230,11 @@ async def anam_session(request: Request) -> dict:
         body = await request.json()
     except Exception:
         body = None
-    if door.locked() and not door.check(body.get("pass") if isinstance(body, dict) else None):
+    who = door.check(body.get("pass") if isinstance(body, dict) else None)
+    if door.locked() and not who:
         raise HTTPException(status_code=403, detail="pass_required")      # 14.11: no pass - no face
+    if who and who.startswith("zapis:") and await zapis.talk_of(who.split(":", 1)[1]) is None:
+        raise HTTPException(status_code=403, detail="talk_over")          # the paid minutes are over
     try:
         if isinstance(body, dict) and isinstance(body.get("look"), str):
             look = body["look"][:20]
@@ -271,6 +278,122 @@ async def avatar_pass(body: AvatarPassRequest, request: Request) -> dict:
     if not await avatar_brain.is_owner_key(body.key):
         raise HTTPException(status_code=403, detail="owner_key_required")
     return {"pass": door.issue("owner"), "seconds": door.PASS_SECONDS}
+
+
+# ── 14.11 (owner): консультация по записи (telepat/core/zapis.py)
+def _ip(request: Request) -> str:
+    return request.client.host if request.client else "anonymous"
+
+
+def _zapis_fail(exc: "zapis.ZapisError"):
+    raise HTTPException(status_code=exc.status, detail=exc.reason)
+
+
+async def _owner_of(body: dict) -> bool:
+    return door.check(body.get("pass")) == "owner"
+
+
+@app.post("/zapis/svobodno")
+async def zapis_free(request: Request) -> dict:
+    """The month's free times in his time zone (visitors see them only when Влад turned the booking on)."""
+    if not rate_limiter.allow("zapis", _ip(request), limit=voice_connect_limit() * 4):
+        raise HTTPException(status_code=429, detail="rate_limited", headers={"Retry-After": "60"})
+    body = await _json(request)
+    out = await zapis.free_month(body.get("tz"), body.get("mesyac"))
+    if not out["on"] and not await _owner_of(body):
+        out["days"] = {}
+    return out
+
+
+@app.post("/zapis/zapisat")
+async def zapis_book(request: Request) -> dict:
+    if not rate_limiter.allow("zapis", _ip(request), limit=voice_connect_limit()):
+        raise HTTPException(status_code=429, detail="rate_limited", headers={"Retry-After": "60"})
+    body = await _json(request)
+    try:
+        minutes = int(body.get("minut") or 0)
+        return await zapis.book(str(body.get("t") or ""), minutes, body.get("tz"), str(body.get("brauzer") or ""),
+                                owner=await _owner_of(body))
+    except zapis.ZapisError as exc:
+        _zapis_fail(exc)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="bad_minutes")
+
+
+@app.post("/zapis/vhod")
+async def zapis_enter(request: Request) -> dict:
+    """He came and typed his number: the entry chart starts now, then the payment (Влад - free)."""
+    if not rate_limiter.allow("zapis_vhod", _ip(request), limit=voice_connect_limit()):
+        raise HTTPException(status_code=429, detail="rate_limited", headers={"Retry-After": "60"})
+    body = await _json(request)
+    nomer = str(body.get("nomer") or "").strip()
+    try:
+        out = await zapis.enter(nomer, owner=await _owner_of(body), ip=_ip(request))
+    except zapis.ZapisError as exc:
+        _zapis_fail(exc)
+    user_id = str(body.get("user_id") or "")[:80]
+    if user_id:
+        await zapis.note_place(nomer, user_id)
+    _start_chart_at_entry(user_id, body)
+    return out
+
+
+def _start_chart_at_entry(user_id: str, body: dict) -> None:
+    """14.11 (owner): «когда он вводит номер записи - с этого момента запускается его карта»."""
+    from telepat.astro import entry_notes
+    try:
+        if not user_id or not entry_notes.enabled():
+            return
+        place = {"city": str(body.get("place") or "")[:60], "tz": str(body.get("tz") or "")[:60] or None}
+        lat, lon = body.get("vlat", body.get("lat")), body.get("vlon", body.get("lon"))
+        if lat is None or lon is None:
+            return
+        place["lat"], place["lon"] = float(lat), float(lon)
+        chart = entry_notes.chart_for(user_id, place, (str(body.get("vhod") or "")[:40] or None))
+        if chart is not None and chart.state == "new":
+            async def quiet(_text: str) -> None:
+                return None
+            chart.start(quiet)
+    except Exception as exc:
+        logger.warning("Entry chart at booking entry failed: %s", type(exc).__name__)
+
+
+@app.get("/zapis/status")
+async def zapis_status(nomer: str, request: Request) -> dict:
+    if not rate_limiter.allow("zapis_status", _ip(request), limit=voice_connect_limit() * 10):
+        raise HTTPException(status_code=429, detail="rate_limited", headers={"Retry-After": "60"})
+    try:
+        return await zapis.status(nomer)
+    except zapis.ZapisError as exc:
+        _zapis_fail(exc)
+
+
+@app.post("/zapis/vlad")
+async def zapis_owner(request: Request) -> dict:
+    """Влад: the switch «Запись: вкл/выкл», places per time, closed days, the list and the sums."""
+    from telepat.core import avatar_brain
+    if not rate_limiter.allow("zapis_vlad", _ip(request), limit=voice_connect_limit() * 4):
+        raise HTTPException(status_code=429, detail="rate_limited", headers={"Retry-After": "60"})
+    body = await _json(request)
+    if not await _owner_of(body) and not await avatar_brain.is_owner_key(str(body.get("key") or "")):
+        raise HTTPException(status_code=403, detail="owner_key_required")
+    change = {k: body[k] for k in ("on", "mest", "close_day", "open_day", "cancel") if k in body}
+    if not change:
+        return await zapis.owner_view()
+    return await zapis.owner_set(**change)
+
+
+@app.get("/zapis/vkl")
+async def zapis_is_on() -> dict:
+    return {"on": await zapis.is_on()}
+
+
+async def _json(request: Request) -> dict:
+    try:
+        body = await request.json()
+    except Exception:
+        return {}
+    return body if isinstance(body, dict) else {}
 
 
 class AvatarBrainRequest(BaseModel):
@@ -430,6 +553,7 @@ async def voice_socket(websocket: WebSocket) -> None:
         return
 
     owner = (params.get("owner") or "") == "1"
+    talk_until = None
     if door.locked():                     # 14.11: the server's own lock - the «owner=1» mark alone is not enough
         who = door.check(params.get("pass"))
         if who is None:
@@ -438,6 +562,14 @@ async def voice_socket(websocket: WebSocket) -> None:
             await websocket.close(code=1008, reason="pass required")
             return
         owner = who == "owner"
+        if who.startswith("zapis:"):      # 14.11: a paid consultation - its time must still be running
+            talk = await zapis.talk_of(who.split(":", 1)[1])
+            if talk is None:
+                await websocket.accept()
+                await websocket.send_json({"type": "error", "stage": "pass", "message": "talk_over"})
+                await websocket.close(code=1008, reason="talk over")
+                return
+            talk_until = datetime.fromisoformat(talk["konets"])
 
     voice_session = VoiceSession(
         websocket,
@@ -447,6 +579,7 @@ async def voice_socket(websocket: WebSocket) -> None:
         audio_mode=params.get("audio"),
         browser_vad=(params.get("vad") or "").lower() == "browser",
         owner=owner,
+        talk_until=talk_until,
         place=_voice_place(params),
         entry_iso=(params.get("vhod") or "")[:40] or None,   # 13.11: the second he entered the site
         entry_at=_entry_point(params),                         # 13.11: where the day card was built

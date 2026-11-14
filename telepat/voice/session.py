@@ -7,6 +7,7 @@ import os
 import re
 
 import httpx
+from datetime import datetime, timezone
 from time import monotonic
 from uuid import uuid4
 
@@ -31,6 +32,9 @@ from .yandex_tts import yandex_tts
 PCM_SAMPLE_RATE = 24000
 PCM_IN_BYTES_PER_SECOND = 16000 * 2     # his voice from the browser: 16 kHz, 16 bit, mono
 MIC_KEEP_SECONDS = 12
+# 14.11 (owner): the end of a paid consultation - a gentle minute's warning and a goodbye
+WARN_PHRASE = os.getenv("TELEPAT_ZAPIS_WARN", "У нас остаётся около минуты. Давай подумаем, что тебе сейчас важнее всего унести с собой.")
+BYE_PHRASE = os.getenv("TELEPAT_ZAPIS_BYE", "Наше время подошло к концу. Спасибо за разговор, береги себя. Беседу можно сохранить, кнопка под окном. До встречи.")
 BROWSER_REDEMPTION_SECONDS = 0.48       # the browser detector says «silence» after 15 frames of it
 
 # Phrase cutting while the reply streams in (as the site assistant does): a point
@@ -199,8 +203,13 @@ class VoiceSession:
         place: dict | None = None,
         entry_iso: str | None = None,
         entry_at: tuple[float, float] | None = None,
+        talk_until: datetime | None = None,
     ) -> None:
         self.websocket = websocket
+        # 14.11 (owner): a paid consultation by booking - the talk lasts exactly the paid minutes;
+        # a minute before the end the avatar gently warns, at the end he says goodbye (telepat/core/zapis.py)
+        self.talk_until = talk_until
+        self._talk_timer: asyncio.Task | None = None
         # 13.11 (owner): the chart of the second he entered the site - read by Sonnet in the background,
         # kept by the avatar as quiet knowledge (telepat/astro/entry_notes.py)
         self.entry_iso = entry_iso
@@ -387,11 +396,47 @@ class VoiceSession:
         finally:
             await self.close()
 
+    def _speaking_now(self) -> bool:
+        return (self._audio_playback_active or monotonic() < self._playback_until
+                or bool(self._response_task and not self._response_task.done()))
+
+    async def _wait_quiet(self, at_most: float) -> None:
+        until = monotonic() + at_most
+        while self._speaking_now() and monotonic() < until and not self._closed:
+            await asyncio.sleep(0.25)
+
+    async def _watch_the_clock(self) -> None:
+        """14.11 (owner): «к концу приёма за минуту аватар мягко предупреждает и прощается»."""
+        try:
+            left = (self.talk_until - datetime.now(timezone.utc)).total_seconds()
+            if left > 75:
+                await asyncio.sleep(left - 60)
+                await self._wait_quiet(20.0)          # not over his own answer
+                await self._send_quiet({"type": "zapis", "left": 60})
+                await self._say_fixed(WARN_PHRASE, self._turn_language())
+            left = (self.talk_until - datetime.now(timezone.utc)).total_seconds()
+            if left > 0:
+                await asyncio.sleep(left)
+            await self._wait_quiet(25.0)              # let him finish the sentence
+            await self._send_quiet({"type": "zapis", "left": 0})
+            await self._say_fixed(BYE_PHRASE, self._turn_language())
+            await asyncio.sleep(1.0)
+            await self._wait_quiet(20.0)
+            await self._send_quiet({"type": "end", "reason": "time"})
+            await asyncio.sleep(1.0)
+            await self.close()
+        except asyncio.CancelledError:
+            pass
+        except Exception as exc:
+            logger.warning("Talk clock failed: %s", type(exc).__name__)
+
     async def close(self) -> None:
         if self._closed:
             return
         self._closed = True
         self._audio_playback_active = False
+        if self._talk_timer is not None and self._talk_timer is not asyncio.current_task():
+            self._talk_timer.cancel()
 
         current = asyncio.current_task()
         tasks = [
@@ -562,7 +607,9 @@ class VoiceSession:
                 async def know_weather() -> None:
                     self._weather_here = await world.here_now(self._here())
                 self._weather_task = asyncio.create_task(know_weather())
-            self._start_entry_chart()
+            self._start_entry_chart(paid=self.talk_until is not None)
+            if self.talk_until is not None and self._talk_timer is None:
+                self._talk_timer = asyncio.create_task(self._watch_the_clock())
             await self._say_fixed(text, self._turn_language())
             # 09.11 (owner): while he hears the greeting, Sonnet reads (and caches) its description
             # 12.11: only when the owner's switch is on Sonnet
