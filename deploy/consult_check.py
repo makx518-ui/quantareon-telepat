@@ -28,7 +28,9 @@ async def check() -> dict:
     from telepat.astro import entry_notes as E
     from telepat.core import avatar_brain
     from telepat.core.models import ContextPacket, ConversationTurn
-    from telepat.llm.openrouter import _cached
+    import json
+
+    from telepat.llm.openrouter import OpenRouterConversationProvider
     from telepat.llm.prompt import build_chat_messages
     from telepat.voice.openers import pick
     from telepat.voice.session import talk_clock
@@ -46,7 +48,7 @@ async def check() -> dict:
 
     start = datetime.now(timezone.utc)
     until = start + timedelta(minutes=15)
-    opener = pick(owner=False, user_id="x", minutes=15, name="Анна")
+    opener = pick(owner=False, user_id="x", minutes=15, name="Андрей")
     history = [ConversationTurn(role="assistant", content=opener)]
     print("АВАТАР (приветствие):", opener, flush=True)
     headers = {"Authorization": "Bearer " + os.environ["OPENROUTER_API_KEY"].strip(),
@@ -59,23 +61,38 @@ async def check() -> dict:
             now = start + timedelta(minutes=minutes_at[i])
             itog = line == "…"
             style = {"spoken": True, "brain": "sonnet", "astro_notes": block,
-                     "astro_now": c.live_line(owner=False) + " " + talk_clock(15, until, now) + " Его зовут Анна."}
+                     "astro_now": c.live_line(owner=False) + " " + talk_clock(15, until, now) + " Его зовут Андрей."}
             if E.wants_period(line):
                 style["astro_days"] = "\n\n".join(x for x in (c.days_block(line, now.date()), c.period_block()) if x)
             if itog:
                 style.update(proactive=True, itog=True)
             ctx = ContextPacket(session_id="s", user_id="u", language="ru", current_message=line,
                                 intent="casual_conversation", conversation_history=history, response_style=style)
-            body = {"model": "anthropic/claude-sonnet-5.5", "max_tokens": 700, "temperature": 0.7,
-                    "usage": {"include": True}, "messages": _cached(build_chat_messages(ctx))}
-            r = await client.post("https://openrouter.ai/api/v1/chat/completions", headers=headers, json=body)
-            j = r.json()
-            text = ((j.get("choices") or [{}])[0].get("message") or {}).get("content", "").strip()
-            cost = float((j.get("usage") or {}).get("cost") or 0)
+            prov = OpenRouterConversationProvider()
+            body = prov._payload(ctx, stream=True)                      # exactly the live avatar's request
+            text, cost, cached, finish, err = "", 0.0, 0, "", ""
+            async with client.stream("POST", prov.endpoint, headers=prov._headers(), json=body) as r:
+                async for ln in r.aiter_lines():
+                    if not ln.startswith("data:") or ln[5:].strip() == "[DONE]":
+                        continue
+                    try:
+                        ch = json.loads(ln[5:].strip())
+                    except Exception:
+                        continue
+                    if ch.get("error"):
+                        err = str(ch["error"])[:200]
+                    if ch.get("usage"):
+                        cost = float(ch["usage"].get("cost") or 0)
+                        cached = int((ch["usage"].get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
+                    for cc in ch.get("choices") or []:
+                        text += (cc.get("delta") or {}).get("content") or ""
+                        finish = cc.get("finish_reason") or finish
+            text = text.strip()
             total += cost
             if not itog:
                 print(f"\nПОСЕТИТЕЛЬ ({minutes_at[i]} мин): {line}", flush=True)
-            print(f"АВАТАР{' (итог за минуту)' if itog else ''}: {text}   [${cost:.4f}, всего ${total:.3f}]", flush=True)
+            print(f"АВАТАР{' (итог за минуту)' if itog else ''}: {text or '(ПУСТО)'}   [${cost:.4f}, всего ${total:.3f}, "
+                  f"из кеша {cached} ток., конец: {finish}{', ошибка: ' + err if err else ''}]", flush=True)
             if not itog:
                 history += [ConversationTurn(role="user", content=line), ConversationTurn(role="assistant", content=text)]
             if total > 0.30:

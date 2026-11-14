@@ -18,8 +18,8 @@ _last: dict[str, str] = {}          # the last opener per visitor - never the sa
 
 
 # 14.11 (owner): a paid consultation opens with its time - «рад нашей встрече, у нас с тобой N минут»
-ZAPIS_OPENER = os.getenv("TELEPAT_ZAPIS_OPENER", "Рад нашей встрече{name}. У нас с тобой {minutes}. Расскажи, с чем ты "
-                         "сегодня пришёл, — давай углубимся и разберём то, что тебе сейчас важно.")
+ZAPIS_OPENER = os.getenv("TELEPAT_ZAPIS_OPENER", "Рад нашей встрече{name}. У нас с тобой {minutes}. Расскажи, что тебя "
+                         "сегодня привело, — давай углубимся и разберём то, что тебе сейчас важно.")
 _MINUTE_WORDS = {15: "пятнадцать минут", 30: "тридцать минут"}
 
 

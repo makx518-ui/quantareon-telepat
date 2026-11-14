@@ -201,5 +201,5 @@ def test_an_optional_name_greets_him(monkeypatch):
     b = run(Z.book("2026-11-14T12:00:00+00:00", 15, MSK, "anya", name="  Анна<script> "))
     assert b["imya"] == "Аннаscript"                                     # no markup gets through
     assert Z.clean_name("Анна-Мария  Петрова 123!") == "Анна-Мария Петрова"
-    assert openers.pick(owner=False, user_id="x", minutes=15, name="Анна").startswith("Рад нашей встрече, Анна. У нас с тобой пятнадцать")
+    assert openers.pick(owner=False, user_id="x", minutes=15, name="Анна").startswith("Рад нашей встрече, Анна. У нас с тобой пятнадцать") and "привело" in openers.pick(owner=False, user_id="x", minutes=15)
     assert openers.pick(owner=False, user_id="x", minutes=15).startswith("Рад нашей встрече. У нас")
