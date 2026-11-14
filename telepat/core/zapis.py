@@ -224,8 +224,9 @@ async def book(start_iso: str, minutes: int, tz_name: str | None, browser: str, 
     if minutes not in TARIFS:
         raise ZapisError("bad_minutes")
     tz = zone(tz_name)
+    test_now = owner and str(start_iso) == "now"      # Влад's test: a talk right now, outside the grid
     try:
-        start = _from_iso(start_iso)
+        start = _now().replace(second=0, microsecond=0) if test_now else _from_iso(start_iso)
     except Exception as exc:
         raise ZapisError("bad_time") from exc
     browser = str(browser or "")[:64]
@@ -238,7 +239,7 @@ async def book(start_iso: str, minutes: int, tz_name: str | None, browser: str, 
         if not owner and browser and any(z.get("brauzer") == browser and z["status"] == "zapisan"
                                           for z in db["zapisi"]):
             raise ZapisError("already_booked", 409)
-        if not _fits(db, _busy(db), start, minutes, tz, now):
+        if not test_now and not _fits(db, _busy(db), start, minutes, tz, now):
             raise ZapisError("taken", 409)                    # someone was a second faster - choose another
         z = {"nomer": _nomer(db), "start": _iso(start), "minut": minutes, "tz": str(tz), "brauzer": browser,
              "sozdana": _iso(now), "status": "zapisan", "vladelec": bool(owner)}

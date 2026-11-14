@@ -162,3 +162,12 @@ def test_clock_warns_a_minute_before_and_says_goodbye(monkeypatch):
     asyncio.run(v._watch_the_clock())
     assert said == [S.WARN_PHRASE, S.BYE_PHRASE]
     assert slept[0] in (19, 20) and {"type": "end", "reason": "time"} in sent and v._closed
+
+
+def test_owner_can_book_right_now_for_a_test(monkeypatch):
+    monkeypatch.setattr(Z, "_now", at(datetime(2026, 11, 14, 22, 7, 31, tzinfo=timezone.utc)))   # 01:07 Moscow, night
+    b = run(Z.book("now", 15, MSK, "", owner=True))
+    assert b["start"] == "2026-11-14T22:07:00+00:00"
+    assert run(Z.enter(b["nomer"], owner=True))["status"] == "oplachen"
+    with pytest.raises(Z.ZapisError):
+        run(Z.book("now", 15, MSK, "x"))                               # visitors: never
