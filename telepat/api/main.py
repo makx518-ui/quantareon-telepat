@@ -101,15 +101,6 @@ async def health() -> dict[str, object]:
     }
 
 
-@app.get("/health/ip")
-async def health_ip(request: Request) -> dict[str, object]:
-    """15.11: what the server sees as the caller's address (only the caller's own) - to set the limits right."""
-    h = request.headers
-    return {"client": request.client.host if request.client else None,
-            "x_forwarded_for": h.get("x-forwarded-for"), "x_real_ip": h.get("x-real-ip"),
-            "forwarded": h.get("forwarded"), "cf_connecting_ip": h.get("cf-connecting-ip")}
-
-
 @app.get("/health/providers")
 async def health_providers() -> dict[str, bool]:
     return provider_status()
@@ -322,7 +313,7 @@ async def zapis_book(request: Request) -> dict:
     try:
         minutes = int(body.get("minut") or 0)
         return await zapis.book(str(body.get("t") or ""), minutes, body.get("tz"), str(body.get("brauzer") or ""),
-                                owner=await _owner_of(body), name=body.get("imya"))
+                                owner=await _owner_of(body), name=body.get("imya"), ip=_ip(request))
     except zapis.ZapisError as exc:
         _zapis_fail(exc)
     except ValueError:
@@ -334,16 +325,22 @@ async def zapis_enter(request: Request) -> dict:
     """He came and typed his number: the entry chart starts now, then the payment (Влад - free)."""
     if not rate_limiter.allow("zapis_vhod", _ip(request), limit=voice_connect_limit()):
         raise HTTPException(status_code=429, detail="rate_limited", headers={"Retry-After": "60"})
+    if zapis.blocked(_ip(request)):                                    # 15.11: too many wrong numbers - wait an hour
+        raise HTTPException(status_code=429, detail="too_many_tries", headers={"Retry-After": "3600"})
     body = await _json(request)
-    nomer = str(body.get("nomer") or "").strip()
+    nomer = zapis.clean_nomer(body.get("nomer"))
     try:
-        out = await zapis.enter(nomer, owner=await _owner_of(body), ip=_ip(request))
+        out = await zapis.enter(nomer, owner=await _owner_of(body), ip=_ip(request), kluch=body.get("kluch"))
     except zapis.ZapisError as exc:
+        if exc.reason == "unknown":
+            zapis.note_bad(_ip(request))
         _zapis_fail(exc)
+    first = out.pop("pervyy", False)
     user_id = str(body.get("user_id") or "")[:80]
-    if user_id:
+    if user_id and first:
         await zapis.note_place(nomer, user_id)
-    _start_chart_at_entry(user_id, body)
+    if first:                                   # 15.11: the entry chart (Sonnet) only once per booking
+        _start_chart_at_entry(user_id, body)
     return out
 
 
@@ -367,13 +364,19 @@ def _start_chart_at_entry(user_id: str, body: dict) -> None:
         logger.warning("Entry chart at booking entry failed: %s", type(exc).__name__)
 
 
-@app.get("/zapis/status")
-async def zapis_status(nomer: str, request: Request) -> dict:
+@app.post("/zapis/status")
+async def zapis_status(request: Request) -> dict:
+    """15.11: POST with the booking's key (never in the address); a number alone gets no answer."""
     if not rate_limiter.allow("zapis_status", _ip(request), limit=voice_connect_limit() * 10):
         raise HTTPException(status_code=429, detail="rate_limited", headers={"Retry-After": "60"})
+    if zapis.blocked(_ip(request)):
+        raise HTTPException(status_code=429, detail="too_many_tries", headers={"Retry-After": "3600"})
+    body = await _json(request)
     try:
-        return await zapis.status(nomer)
+        return await zapis.status(str(body.get("nomer") or ""), body.get("kluch"))
     except zapis.ZapisError as exc:
+        if exc.reason == "unknown":
+            zapis.note_bad(_ip(request))
         _zapis_fail(exc)
 
 

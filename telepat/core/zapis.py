@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
 import re
@@ -46,6 +47,13 @@ HORIZON_DAYS = 62         # записаться можно на два меся
 OWNER_TZ = "Europe/Samara"
 ACTIVE = ("zapisan", "prishel", "oplachen")
 _FIELD = "zapis_db"
+# 15.11 (owner, security stage 2): a 4-digit number could be guessed in an hour and the status call handed out the
+# talk's pass to anyone who knew it. Now: a 9-digit number; the first entry gets a secret key, kept by that browser;
+# the pass and the payment details go only with that key; wrong numbers are limited per address.
+NOMER_DIGITS = 9
+BAD_TRIES = 20            # wrong numbers per address per hour, then «too_many_tries»
+BAD_WINDOW = 3600
+DAY_BOOKINGS = 3          # new bookings per address per day (fake bookings)
 
 _lock = asyncio.Lock()
 _db: dict | None = None
@@ -106,6 +114,7 @@ async def _save(db: dict) -> None:
 def _reset_for_tests() -> None:
     global _db
     _db = None
+    _bad.clear()
     avatar_brain._memory.pop(_FIELD, None)
 
 
@@ -203,12 +212,47 @@ class ZapisError(Exception):
 
 
 def _nomer(db: dict) -> str:
-    taken = {z["nomer"] for z in db["zapisi"][-1500:]}
+    taken = {z["nomer"] for z in db["zapisi"]}
+    low = 10 ** (NOMER_DIGITS - 1)
     for _ in range(200):
-        n = f"{secrets.randbelow(9000) + 1000}"
+        n = str(secrets.randbelow(9 * low) + low)
         if n not in taken:
             return n
     raise ZapisError("no_numbers", 503)
+
+
+def clean_nomer(nomer: str | None) -> str:
+    """Digits only: «472 190 831», «472-190-831» and «472190831» are the same number."""
+    return re.sub(r"\D", "", str(nomer or ""))[:12]
+
+
+def _ip_mark(ip: str) -> str:
+    return hashlib.sha256(("zapis|" + str(ip or "")).encode()).hexdigest()[:16] if ip else ""
+
+
+_bad: dict[str, list[float]] = {}
+
+
+def blocked(ip: str) -> bool:
+    """Too many wrong numbers from this address in the last hour."""
+    mark = _ip_mark(ip)
+    now = time.monotonic()
+    tries = [t for t in _bad.get(mark, []) if now - t < BAD_WINDOW]
+    if tries:
+        _bad[mark] = tries
+    else:
+        _bad.pop(mark, None)
+    return len(tries) >= BAD_TRIES
+
+
+def note_bad(ip: str) -> None:
+    if len(_bad) > 20000:
+        _bad.clear()
+    _bad.setdefault(_ip_mark(ip), []).append(time.monotonic())
+
+
+def _key_ok(z: dict, kluch: str | None) -> bool:
+    return bool(z.get("kluch")) and bool(kluch) and secrets.compare_digest(str(kluch)[:64].encode(), z["kluch"].encode())
 
 
 def _public(z: dict, tz: ZoneInfo | None = None) -> dict:
@@ -230,7 +274,7 @@ def clean_name(name: str | None) -> str:
 
 
 async def book(start_iso: str, minutes: int, tz_name: str | None, browser: str, *, owner: bool = False,
-               name: str | None = None) -> dict:
+               name: str | None = None, ip: str = "") -> dict:
     if minutes not in TARIFS:
         raise ZapisError("bad_minutes")
     tz = zone(tz_name)
@@ -249,10 +293,18 @@ async def book(start_iso: str, minutes: int, tz_name: str | None, browser: str, 
         if not owner and browser and any(z.get("brauzer") == browser and z["status"] == "zapisan"
                                           for z in db["zapisi"]):
             raise ZapisError("already_booked", 409)
+        mark = _ip_mark(ip)
+        if not owner and mark:
+            mine = [z for z in db["zapisi"] if z.get("ip") == mark]
+            if any(z["status"] == "zapisan" for z in mine):           # one waiting booking per address
+                raise ZapisError("already_booked", 409)
+            if sum(1 for z in mine if now - _from_iso(z["sozdana"]) < timedelta(days=1)) >= DAY_BOOKINGS:
+                raise ZapisError("too_many", 429)
         if not test_now and not _fits(db, _busy(db), start, minutes, tz, now):
             raise ZapisError("taken", 409)                    # someone was a second faster - choose another
         z = {"nomer": _nomer(db), "start": _iso(start), "minut": minutes, "tz": str(tz), "brauzer": browser,
-             "sozdana": _iso(now), "status": "zapisan", "vladelec": bool(owner), "imya": clean_name(name)}
+             "sozdana": _iso(now), "status": "zapisan", "vladelec": bool(owner), "imya": clean_name(name),
+             "ip": mark}
         db["zapisi"].append(z)
         await _save(db)
         return _public(z, tz)
@@ -279,27 +331,32 @@ def _payment(z: dict) -> dict:
     return {k: o.get(k) for k in ("summa", "telefon", "bank", "imya")}
 
 
-async def enter(nomer: str, *, owner: bool, ip: str = "") -> dict:
-    """He came and typed his number: the payment (or, for Влад, straight to the talk)."""
+async def enter(nomer: str, *, owner: bool, ip: str = "", kluch: str | None = None) -> dict:
+    """He came and typed his number: the payment (or, for Влад, straight to the talk).
+    15.11: the first entry gets the booking's secret key (only that browser keeps it); coming back needs the key."""
     from telepat.core import door
-    nomer = str(nomer or "").strip()[:8]
+    nomer = clean_nomer(nomer)
     now = _now()
     async with _lock:
         db = await _load()
         _expire(db, now)
-        z = next((z for z in reversed(db["zapisi"]) if z["nomer"] == nomer), None)
-        if z is None:
+        z = next((z for z in reversed(db["zapisi"]) if z["nomer"] == nomer), None) if nomer else None
+        if z is None or (z.get("vladelec") and not owner):      # Влад's own test bookings: only with his pass
             raise ZapisError("unknown", 404)
         start = _from_iso(z["start"])
         if z["status"] == "zapisan" and now < start - timedelta(minutes=EARLY_MINUTES):
             raise ZapisError("early", 409)
         if z["status"] not in ACTIVE:
             raise ZapisError(z["status"], 410)                  # не пришёл / не оплатил / уже было
-        if z["status"] == "zapisan":
+        first = z["status"] == "zapisan"
+        if first:
             z["status"], z["prishel_v"] = "prishel", _iso(now)
-            if owner or z.get("vladelec"):
+            z["kluch"] = secrets.token_urlsafe(18)
+            if owner:
                 _paid(z, now, "владелец, бесплатно")
             await _save(db)
+        elif not owner and not _key_ok(z, kluch):
+            raise ZapisError("drugoe_ustroystvo", 409)          # already came in from another browser
         if z["status"] == "prishel" and not z.get("oplata"):
             try:
                 order = await _engine_order(z["minut"], ip)
@@ -311,6 +368,8 @@ async def enter(nomer: str, *, owner: bool, ip: str = "") -> dict:
                            "bank": order.get("bank"), "imya": order.get("imya")}
             await _save(db)
         out = _public(z)
+        out["kluch"] = z["kluch"]
+        out["pervyy"] = first
         if z["status"] == "oplachen":
             out["pass"] = z.get("pass") or ""
             if not door.check(out["pass"]):
@@ -328,17 +387,18 @@ def _paid(z: dict, now: datetime, how: str) -> None:
     z["pass"] = door.issue("zapis:" + z["nomer"])
 
 
-async def status(nomer: str) -> dict:
-    """The page asks while he pays: the cash desk is checked, the talk opens when the money came."""
+async def status(nomer: str, kluch: str | None = None) -> dict:
+    """The page asks while he pays: the cash desk is checked, the talk opens when the money came.
+    15.11: only the browser that came in (it holds the booking's key) gets an answer - a number alone says nothing."""
     from telepat.core import door
-    nomer = str(nomer or "").strip()[:8]
+    nomer = clean_nomer(nomer)
     now = _now()
     async with _lock:
         db = await _load()
         if _expire(db, now):
             await _save(db)
-        z = next((z for z in reversed(db["zapisi"]) if z["nomer"] == nomer), None)
-        if z is None:
+        z = next((z for z in reversed(db["zapisi"]) if z["nomer"] == nomer), None) if nomer else None
+        if z is None or not _key_ok(z, kluch):
             raise ZapisError("unknown", 404)
         order = (z.get("oplata") or {}).get("zakaz")
     if z["status"] == "prishel" and order:
@@ -364,7 +424,7 @@ async def status(nomer: str) -> dict:
 async def talk_of(nomer: str) -> dict | None:
     """For the voice: the paid booking behind a «zapis:N» pass, if its time is still running."""
     db = await _load()
-    z = next((z for z in reversed(db["zapisi"]) if z["nomer"] == nomer), None)
+    z = next((z for z in reversed(db["zapisi"]) if z["nomer"] == clean_nomer(nomer)), None)
     if not z or z["status"] != "oplachen" or not z.get("konets") or _now() >= _from_iso(z["konets"]):
         return None
     return z
@@ -374,7 +434,7 @@ async def note_place(nomer: str, user_id: str) -> None:
     """Remember whose talk it is (the entry chart is cached by the visitor's id)."""
     async with _lock:
         db = await _load()
-        z = next((z for z in reversed(db["zapisi"]) if z["nomer"] == nomer), None)
+        z = next((z for z in reversed(db["zapisi"]) if z["nomer"] == clean_nomer(nomer)), None)
         if z is not None and user_id and z.get("user_id") != user_id:
             z["user_id"] = user_id[:80]
             await _save(db)
@@ -425,7 +485,7 @@ async def owner_set(*, on: bool | None = None, mest: int | None = None, close_da
             db["closed_days"].remove(open_day)
         if cancel:
             for z in db["zapisi"]:
-                if z["nomer"] == cancel and z["status"] in ACTIVE:
+                if z["nomer"] == clean_nomer(cancel) and z["status"] in ACTIVE:
                     z["status"] = "otmenena"
         await _save(db)
     return await owner_view()

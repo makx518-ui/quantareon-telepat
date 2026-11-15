@@ -46,7 +46,7 @@ def test_two_people_one_time_first_wins(monkeypatch):
     run(Z.owner_set(on=True))
     t = "2026-11-14T12:00:00+00:00"                                     # 15:00 Moscow
     a = run(Z.book(t, 15, MSK, "anya"))
-    assert len(a["nomer"]) == 4 and a["kogda"] == "14.11.2026 15:00" and a["cena"] == 1000
+    assert len(a["nomer"]) == 9 and a["nomer"].isdigit() and a["kogda"] == "14.11.2026 15:00" and a["cena"] == 1000
     with pytest.raises(Z.ZapisError) as e:
         run(Z.book(t, 15, MSK, "borya"))
     assert e.value.reason == "taken"
@@ -89,11 +89,12 @@ def test_entry_payment_and_talk(monkeypatch):
     came = datetime(2026, 11, 14, 12, 2, tzinfo=timezone.utc)
     monkeypatch.setattr(Z, "_now", at(came))
     e1 = run(Z.enter(b["nomer"], owner=False))
-    assert e1["status"] == "prishel" and e1["oplata"]["summa"] == 2001 and "pass" not in e1
-    assert run(Z.enter(b["nomer"], owner=False))["oplata"]["summa"] == 2001 and orders == [30]   # one order
-    assert run(Z.status(b["nomer"]))["status"] == "prishel"
+    assert e1["status"] == "prishel" and e1["oplata"]["summa"] == 2001 and "pass" not in e1 and e1["kluch"]
+    k = e1["kluch"]
+    assert run(Z.enter(b["nomer"], owner=False, kluch=k))["oplata"]["summa"] == 2001 and orders == [30]   # one order
+    assert run(Z.status(b["nomer"], k))["status"] == "prishel"
     paid["v"] = True
-    s = run(Z.status(b["nomer"]))
+    s = run(Z.status(b["nomer"], k))
     assert s["status"] == "oplachen" and door.check(s["pass"]) == "zapis:" + b["nomer"]
     assert s["konets"] == "2026-11-14T12:32:00+00:00"                   # 30 minutes from the payment
     view = run(Z.owner_view())
@@ -203,3 +204,73 @@ def test_an_optional_name_greets_him(monkeypatch):
     assert Z.clean_name("Анна-Мария  Петрова 123!") == "Анна-Мария Петрова"
     assert openers.pick(owner=False, user_id="x", minutes=15, name="Анна").startswith("Рад нашей встрече, Анна. У нас с тобой пятнадцать") and "привело" in openers.pick(owner=False, user_id="x", minutes=15)
     assert openers.pick(owner=False, user_id="x", minutes=15).startswith("Рад нашей встрече. У нас")
+
+
+# ── 15.11 (owner, security stage 2): nobody gets into someone else's consultation
+def _paid_booking(monkeypatch):
+    monkeypatch.setattr(Z, "_now", at(datetime(2026, 11, 14, 5, 0, tzinfo=timezone.utc)))
+    run(Z.owner_set(on=True))
+    b = run(Z.book("2026-11-14T12:00:00+00:00", 15, MSK, "anya", ip="1.1.1.1"))
+
+    async def fake_order(minutes, ip):
+        return {"nomer": "ord1", "summa": 1001, "telefon": "+7", "bank": "Т-Банк", "imya": "А."}
+
+    async def fake_status(order):
+        return {"sostoyanie": "oplachen"}
+    monkeypatch.setattr(Z, "_engine_order", fake_order)
+    monkeypatch.setattr(Z, "_engine_status", fake_status)
+    monkeypatch.setattr(Z, "_now", at(datetime(2026, 11, 14, 12, 1, tzinfo=timezone.utc)))
+    return b
+
+
+def test_a_number_alone_gives_no_pass(monkeypatch):
+    b = _paid_booking(monkeypatch)
+    k = run(Z.enter(b["nomer"], owner=False))["kluch"]
+    for wrong in (None, "", "guess"):
+        with pytest.raises(Z.ZapisError) as e:                          # status without the key: «no such booking»
+            run(Z.status(b["nomer"], wrong))
+        assert e.value.reason == "unknown"
+    s = run(Z.status(b["nomer"], k))
+    assert s["status"] == "oplachen" and door.check(s["pass"]) == "zapis:" + b["nomer"]
+    with pytest.raises(Z.ZapisError) as e:                              # another browser with the number: no
+        run(Z.enter(b["nomer"], owner=False))
+    assert e.value.reason == "drugoe_ustroystvo"
+    again = run(Z.enter(" ".join([b["nomer"][:3], b["nomer"][3:6], b["nomer"][6:]]), owner=False, kluch=k))
+    assert again["pass"] == s["pass"]                                    # the same browser comes back
+
+
+def test_owner_test_booking_only_with_his_pass(monkeypatch):
+    monkeypatch.setattr(Z, "_now", at(datetime(2026, 11, 14, 12, 0, tzinfo=timezone.utc)))
+    b = run(Z.book("now", 15, MSK, "", owner=True))
+    with pytest.raises(Z.ZapisError) as e:                              # a stranger with Влад's number: nothing, free or not
+        run(Z.enter(b["nomer"], owner=False))
+    assert e.value.reason == "unknown"
+    assert run(Z.enter(b["nomer"], owner=True))["status"] == "oplachen"
+
+
+def test_fake_bookings_are_limited_per_address(monkeypatch):
+    monkeypatch.setattr(Z, "_now", at(datetime(2026, 11, 14, 5, 0, tzinfo=timezone.utc)))
+    run(Z.owner_set(on=True, mest=5))
+    run(Z.book("2026-11-14T12:00:00+00:00", 15, MSK, "b1", ip="9.9.9.9"))
+    with pytest.raises(Z.ZapisError) as e:                              # a new browser id does not help
+        run(Z.book("2026-11-14T13:00:00+00:00", 15, MSK, "b2", ip="9.9.9.9"))
+    assert e.value.reason == "already_booked"
+    assert run(Z.book("2026-11-14T13:00:00+00:00", 15, MSK, "b3", ip="8.8.8.8"))["nomer"]
+    view = run(Z.owner_view())
+    assert all("ip" not in r and "kluch" not in r for r in view["zapisi"])
+
+
+def test_api_wrong_numbers_are_limited_and_status_needs_the_key(monkeypatch):
+    b = _paid_booking(monkeypatch)
+    monkeypatch.setattr(main, "voice_connect_limit", lambda: 10000)    # the per-minute limit aside: the hourly one
+    c = TestClient(main.app)
+    first = c.post("/zapis/vhod", json={"nomer": b["nomer"]})
+    assert first.status_code == 200 and first.json()["kluch"] and "pervyy" not in first.json()
+    k = first.json()["kluch"]
+    assert c.get("/zapis/status", params={"nomer": b["nomer"]}).status_code == 405   # no more GET with the number
+    assert c.post("/zapis/status", json={"nomer": b["nomer"]}).status_code == 404
+    assert c.post("/zapis/status", json={"nomer": b["nomer"], "kluch": k}).json()["pass"]
+    for n in range(Z.BAD_TRIES):
+        c.post("/zapis/vhod", json={"nomer": str(100000000 + n)})
+    r = c.post("/zapis/vhod", json={"nomer": b["nomer"], "kluch": k})
+    assert r.status_code == 429 and r.json()["detail"] == "too_many_tries"
