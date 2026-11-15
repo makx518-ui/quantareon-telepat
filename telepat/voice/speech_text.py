@@ -141,6 +141,7 @@ BACKCHANNEL = {
     "согласен", "согласна", "интересно", "ого", "вау", "ух", "мм", "ммм", "хм", "хмм", "кхм", "кхе",
     "э", "ээ", "эээ",
     "эм", "а",
+    "отлично", "супер", "класс", "здорово", "прекрасно", "замечательно", "чудесно",   # 15.11: «Отлично.» stopped him
     "вот",   # 15.11 (owner's first booked talk): «Вот.» said over him stopped the answer and it began again
 }
 ADDRESS = {"брат", "братан", "братишка", "дружище", "друг", "влад"}
@@ -171,6 +172,18 @@ def is_backchannel(text: str) -> bool:
     # an address alone («Брат!») is a call to him
     nods = [w for w in words if w in BACKCHANNEL]
     return bool(nods) and all(w in BACKCHANNEL or w in ADDRESS for w in words)
+
+
+# 15.11 (owner's test): cut mid-answer, then «Ты услышал меня?» / «Что по здоровью, я спросил?» - he wants the
+# answer that was cut, not a new one («Я просто ждал, когда твои мысли дойдут до конца»)
+_GO_ON = re.compile(r"^(ну\s+)?(и\s+)?(ты\s+)?(меня\s+)?(слышишь|услышал|слышал|тут|здесь)(\s+меня)?\s*\??$|^(алло|ау|ну|и|дальше|продолжай|"
+                    r"продолжи|говори|и что|ну и|так и что|что дальше)\s*[?.!…]*$", re.I)
+
+
+def wants_the_rest(text: str) -> bool:
+    """A nod, «продолжай», «ты меня слышишь?» - after a cut answer he wants its rest."""
+    t = re.sub(r"[,.!?…]+", " ", (text or "").lower().replace("ё", "е")).strip()
+    return is_backchannel(text) or bool(_GO_ON.match(t))
 
 
 def is_stop_only(text: str) -> bool:

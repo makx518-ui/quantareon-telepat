@@ -20,7 +20,7 @@ from telepat.core.orchestrator import orchestrator
 from telepat.llm.router import ConversationUnavailableError
 
 from .deepgram import DeepgramStreamingSTT
-from .speech_text import (STOP_WORDS, drop_cliches, glue_text, is_backchannel, is_stop_only, speech_words, split_sentences,
+from .speech_text import (STOP_WORDS, drop_cliches, glue_text, is_backchannel, is_stop_only, wants_the_rest, speech_words, split_sentences,
                           thought_unfinished, thought_wait, to_spoken)
 from . import openers
 from .brain_route import BrainRouter
@@ -1308,7 +1308,7 @@ class VoiceSession:
             self._trace(f"answer #{turn_id}" + (" glued" if glued else "") + (" after cut" if cut else ""), transcript)
             # 15.11 (owner's first booked talk): cut by a stray word, then only «Вот.» / «угу» - the model said the
             # whole answer again from its start. Nothing new in his words: the avatar simply goes on from where it stopped.
-            if cut and cut.get("unsaid") and is_backchannel(transcript):
+            if cut and cut.get("unsaid") and wants_the_rest(transcript):
                 self._trace("goes on after the cut", cut["unsaid"])
                 self._response_task = asyncio.create_task(
                     self._respond_streaming("", turn_language=turn_language, turn_id=turn_id, heard_at=heard_at,
