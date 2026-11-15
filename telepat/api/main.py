@@ -59,6 +59,8 @@ app = FastAPI(
     title="QUANTAREON TELEPAT",
     version=__version__,
     description="Live AI astropsychologist integration backend.",
+    # 15.11.2026 (защита, этап 5): служебные страницы со списком всех адресов сервера закрыты
+    docs_url=None, redoc_url=None, openapi_url=None,
 )
 
 app.add_middleware(
