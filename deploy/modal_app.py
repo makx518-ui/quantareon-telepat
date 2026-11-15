@@ -14,6 +14,10 @@ from deploy.runtime import app, cpu_image, provider_secrets
     # 07.11 (owner): Modal must not stop and move the server in the middle of a talk (it did once,
     # 17:44 UTC - the avatar went silent). Costs 3x the CPU price; the server is small (~$0.80/month).
     nonpreemptible=True,
+    # 15.11 (owner's first booked talk froze at 5:00): without this Modal's default 300 s limit applies to every
+    # request, and the live voice line (a websocket held for the whole consultation) was cut at exactly 5 minutes.
+    # A consultation is 15 or 30 minutes; one hour leaves room for the owner's longer tests.
+    timeout=3600,
 )
 @modal.asgi_app()
 def web():
