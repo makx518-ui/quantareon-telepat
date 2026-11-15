@@ -183,7 +183,15 @@ async def session_usage(
 @app.post("/session/bootstrap", response_model=SessionBootstrapResponse)
 async def session_bootstrap(
     request: SessionBootstrapRequest,
+    http: Request,
+    x_telepat_pass: str | None = Header(default=None),
 ) -> SessionBootstrapResponse:
+    # 15.11 (security stage 3): open to every page (it only wakes the session and memory), but a birth date in it
+    # started a paid Gemini reading with no pass and no limit. Now: birth only with a pass; a limit per address.
+    if not rate_limiter.allow("bootstrap", _ip(http), limit=voice_connect_limit() * 2):
+        raise HTTPException(status_code=429, detail="rate_limited", headers={"Retry-After": "60"})
+    if request.birth is not None and door.locked() and not door.check(x_telepat_pass):
+        request = request.model_copy(update={"birth": None})
     return await bootstrap_session(request)
 
 

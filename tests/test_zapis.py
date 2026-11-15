@@ -274,3 +274,23 @@ def test_api_wrong_numbers_are_limited_and_status_needs_the_key(monkeypatch):
         c.post("/zapis/vhod", json={"nomer": str(100000000 + n)})
     r = c.post("/zapis/vhod", json={"nomer": b["nomer"], "kluch": k})
     assert r.status_code == 429 and r.json()["detail"] == "too_many_tries"
+
+
+def test_session_bootstrap_reads_no_birth_without_a_pass(monkeypatch):
+    # 15.11 (security stage 3): a birth date in the open bootstrap started a paid Gemini reading
+    from telepat.api import session as sess
+    seen = []
+
+    async def fake_bootstrap(req):
+        seen.append(req.birth)
+        return sess.SessionBootstrapResponse(user_id="u", session_id="s", language="ru", memory_ready=False,
+                                             astro_ready=False, astro_status="missing_birth")
+    monkeypatch.setattr(main, "bootstrap_session", fake_bootstrap)
+    c = TestClient(main.app)
+    birth = {"year": 1985, "month": 5, "day": 12, "hour": 10, "minute": 0, "latitude": 55.75, "longitude": 37.62,
+             "timezone": "Europe/Moscow"}
+    assert c.post("/session/bootstrap", json={"language": "ru", "birth": birth}).status_code == 200
+    assert seen[-1] is None                                            # no pass: the birth is dropped
+    p = door.issue("owner")
+    c.post("/session/bootstrap", json={"language": "ru", "birth": birth}, headers={"x-telepat-pass": p})
+    assert seen[-1] is not None                                        # with a pass: as before
