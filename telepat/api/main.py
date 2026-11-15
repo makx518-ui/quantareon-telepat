@@ -101,6 +101,15 @@ async def health() -> dict[str, object]:
     }
 
 
+@app.get("/health/ip")
+async def health_ip(request: Request) -> dict[str, object]:
+    """15.11: what the server sees as the caller's address (only the caller's own) - to set the limits right."""
+    h = request.headers
+    return {"client": request.client.host if request.client else None,
+            "x_forwarded_for": h.get("x-forwarded-for"), "x_real_ip": h.get("x-real-ip"),
+            "forwarded": h.get("forwarded"), "cf_connecting_ip": h.get("cf-connecting-ip")}
+
+
 @app.get("/health/providers")
 async def health_providers() -> dict[str, bool]:
     return provider_status()
