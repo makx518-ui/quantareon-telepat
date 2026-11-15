@@ -141,6 +141,7 @@ BACKCHANNEL = {
     "согласен", "согласна", "интересно", "ого", "вау", "ух", "мм", "ммм", "хм", "хмм", "кхм", "кхе",
     "э", "ээ", "эээ",
     "эм", "а",
+    "вот",   # 15.11 (owner's first booked talk): «Вот.» said over him stopped the answer and it began again
 }
 ADDRESS = {"брат", "братан", "братишка", "дружище", "друг", "влад"}
 STOP_WORDS = {

@@ -156,6 +156,9 @@ def _unsaid_part(planned: list[str], tail: str, heard: str) -> str:
 logger = logging.getLogger(__name__)
 
 
+# 15.11: an empty opener with nothing in it («Слушаю тебя.», «Я слышу тебя.», «Слушаю вас»)
+_EMPTY_OPENER = re.compile(r"^\s*(я\s+)?(тебя\s+|вас\s+)?(слушаю|слышу)(\s+(тебя|вас))?\s*[.!…]*\s*$", re.I)
+
 class VoiceIdleTimeout(RuntimeError):
     pass
 
@@ -1303,6 +1306,14 @@ class VoiceSession:
             self._active_turn_id = turn_id
             self._decided_at = monotonic()
             self._trace(f"answer #{turn_id}" + (" glued" if glued else "") + (" after cut" if cut else ""), transcript)
+            # 15.11 (owner's first booked talk): cut by a stray word, then only «Вот.» / «угу» - the model said the
+            # whole answer again from its start. Nothing new in his words: the avatar simply goes on from where it stopped.
+            if cut and cut.get("unsaid") and is_backchannel(transcript):
+                self._trace("goes on after the cut", cut["unsaid"])
+                self._response_task = asyncio.create_task(
+                    self._respond_streaming("", turn_language=turn_language, turn_id=turn_id, heard_at=heard_at,
+                                            fixed=cut["unsaid"]))
+                continue
             self._response_task = asyncio.create_task(
                 self._respond_streaming(transcript, turn_language=turn_language,
                                         turn_id=turn_id, heard_at=heard_at, glued=glued, interrupted=cut))
@@ -1463,6 +1474,10 @@ class VoiceSession:
                             # 12.11 (owner's test): «Слушаю, держу курс, продолжаем.» - empty work clichés
                             # are cut out on the server; a phrase made only of them is not said at all
                             phrase, buf = gpt_clean(to_spoken(piece)), buf[cut:]
+                            # 15.11 (owner's first booked talk): Qwen opened with «Слушаю тебя.» though its note
+                            # forbids it - with a visitor such an empty opener is not said at all
+                            if first and not self.owner and _EMPTY_OPENER.match(phrase or ""):
+                                phrase = ""
                             if phrase and not closed:
                                 spoken_turn["planned"].append(phrase)
                                 if first:
