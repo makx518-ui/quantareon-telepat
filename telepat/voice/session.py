@@ -261,6 +261,9 @@ class VoiceSession:
         self.max_session_seconds = float(
             os.getenv("TELEPAT_VOICE_MAX_SESSION_SECONDS", "1800")
         )
+        # 15.11: a booked talk is never cut by the general limit - its own clock ends it (30 min + room for the greeting)
+        if talk_minutes:
+            self.max_session_seconds = max(self.max_session_seconds, talk_minutes * 60 + 600)
         self.max_frame_bytes = int(
             os.getenv("TELEPAT_VOICE_MAX_FRAME_BYTES", "65536")
         )
@@ -304,8 +307,11 @@ class VoiceSession:
         self._spoken_turn: dict | None = None
         self._pending_interrupt: dict | None = None
         self.glue_after_answer_seconds = float(os.getenv("TELEPAT_VOICE_GLUE_AFTER_ANSWER_SECONDS", "3.5"))
-        self.max_spoken_chars = int(os.getenv("TELEPAT_VOICE_MAX_SPOKEN_CHARS", "1500"))
-        self.short_spoken_chars = int(os.getenv("TELEPAT_VOICE_SHORT_SPOKEN_CHARS", "200"))
+        # 15.11 (owner): «зачем эти ограничения? спросил — он должен описать полную ситуацию по смыслу» - a plain
+        # answer was cut after 200 characters (two sentences) and the voice went silent mid-thought. The length is
+        # the prompt's business now; this is only a safety net against a runaway monologue.
+        self.max_spoken_chars = int(os.getenv("TELEPAT_VOICE_MAX_SPOKEN_CHARS", "3000"))
+        self.short_spoken_chars = int(os.getenv("TELEPAT_VOICE_SHORT_SPOKEN_CHARS", "1800"))
         self._last_question = ""
         self._answer_ended_at = 0.0
         self._playback_until = 0.0     # when his voice really stops (audio is played in real time)

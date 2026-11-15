@@ -85,7 +85,7 @@ class OpenRouterConversationProvider(ConversationProvider):
             "model": self.model,
             "messages": _cached(build_chat_messages(context)),
             "temperature": 0.55,
-            "max_tokens": 700,
+            "max_tokens": 1500,   # 15.11 (owner): a full answer must fit, not be cut at ~700 tokens
             "reasoning": {"effort": os.getenv("TELEPAT_AVATAR_OPENROUTER_REASONING", "low")},
             "provider": self._servers or {"sort": "latency"},
             "usage": {"include": True},
