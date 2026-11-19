@@ -57,6 +57,12 @@ def system_prompt(context: ContextPacket) -> str:
             owner = load_prompt("avatar-owner.md").split("-->", 1)[-1].strip()
             mark = "## Главное: не повторяйся"
             base = base.replace(mark, owner + "\n\n" + mark, 1) if mark in base else base + "\n\n" + owner
+        # Public site facts are maintained separately from the avatar persona.
+        # Only the spoken avatar receives this concise, curated reference.
+        from pathlib import Path
+        facts_path = Path(__file__).resolve().parents[1] / "config" / "public_site_knowledge_2026-11-19.md"
+        if facts_path.is_file():
+            base += "\n\n## Публичная справка о сайте (только если посетитель спросил)\n" + facts_path.read_text(encoding="utf-8")
         return base
     return load_prompt("telepat.md")
 
