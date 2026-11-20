@@ -481,6 +481,36 @@ async def ghost_set(body: GhostSwitchRequest, request: Request) -> dict:
     return {"on": await ghost_switch.set_on(body.on)}
 
 
+class PultRequest(BaseModel):
+    key: str
+    music: int | None = None
+    ghost: bool | None = None
+
+
+@app.get("/pult")
+async def pult_get() -> dict:
+    """20.11 (owner): his remote for every copy of the site - the song to play now, the ghost now."""
+    from telepat.core import owner_pult
+    return await owner_pult.get()
+
+
+@app.post("/pult")
+async def pult_set(body: PultRequest, request: Request) -> dict:
+    """20.11 (owner): change the remote; only with the owner's admin key. Absent fields stay as they are."""
+    from telepat.core import avatar_brain, owner_pult
+    identity = request.client.host if request.client else "anonymous-pult"
+    if not rate_limiter.allow("owner_pult", identity, limit=voice_connect_limit()):
+        raise HTTPException(status_code=429, detail="pult_rate_limited", headers={"Retry-After": "60"})
+    if not await avatar_brain.is_owner_key(body.key):
+        raise HTTPException(status_code=403, detail="owner_key_required")
+    given = body.model_fields_set
+    music = body.music if "music" in given else owner_pult.KEEP
+    if music is not owner_pult.KEEP and music is not None and not 0 <= music < 200:
+        raise HTTPException(status_code=400, detail="bad_song")
+    ghost = bool(body.ghost) if "ghost" in given else owner_pult.KEEP
+    return await owner_pult.set(music=music, ghost=ghost)
+
+
 @app.post("/session/astro", response_model=AstroSessionResponse)
 async def prepare_astro_session(
     request: AstroSessionRequest,
