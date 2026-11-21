@@ -110,8 +110,19 @@ async def owner_check(key: str, ip: str) -> bool:
     """The owner key from a visitor's address: after WRONG_PER_HOUR wrong keys in an hour the address is refused."""
     now = time.monotonic()
     ip = ip or "?"
+    k = (key or "").strip()
+    if k and time.monotonic() - _good_keys.get(hashlib.sha256(k.encode()).hexdigest(), -1e9) < 7 * 24 * 3600:
+        return True                     # his own key: always, no limits
     marks = [t for t in _wrong.get(ip, []) if now - t < 3600]
     if len(marks) >= WRONG_PER_HOUR:
+        # a locked address: only his remembered key (checked without the engine) can pass
+        store = _store()
+        try:
+            saved = await store.get.aio(_GOOD_FIELD) if store is not None else _memory.get(_GOOD_FIELD)
+        except Exception:
+            saved = None
+        if k and isinstance(saved, str) and hmac.compare_digest(saved, hashlib.sha256(k.encode()).hexdigest()):
+            return True
         _wrong[ip] = marks
         return False
     ok = await is_owner_key(key)

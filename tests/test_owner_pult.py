@@ -58,7 +58,6 @@ def test_wrong_keys_lock_the_address(monkeypatch):
     avatar_brain._wrong.clear()
     for _ in range(avatar_brain.WRONG_PER_HOUR):
         assert c.post("/pult", json={"key": "podbor-klyucha", "scenes": True}).status_code == 403
-    # the address is refused now even with the right key, for an hour
-    assert c.post("/pult", json={"key": "vlad-key-123", "scenes": True}).status_code == 403
-    avatar_brain._wrong.clear()
-    assert c.post("/pult", json={"key": "vlad-key-123", "scenes": True}).status_code == 200
+    assert c.post("/pult", json={"key": "podbor-klyucha-2", "scenes": True}).status_code == 403   # locked for guessing
+    avatar_brain._good_keys[__import__("hashlib").sha256(b"vlad-key-123").hexdigest()] = __import__("time").monotonic()
+    assert c.post("/pult", json={"key": "vlad-key-123", "scenes": True}).status_code == 200      # his key always passes
