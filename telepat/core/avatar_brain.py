@@ -24,7 +24,6 @@ BRAINS = ("gpt", "qwen", "sonnet")
 OFF = "off"                 # 12.11 (owner): the pressed button pressed again - no live avatar at all
 DEFAULT = os.getenv("TELEPAT_AVATAR_BRAIN_DEFAULT", "gpt")      # nothing chosen yet: tests go on GPT
 KEY_CHECK_URL = os.getenv("TELEPAT_ADMIN_KEY_CHECK_URL", "https://voice.quantareon.com/stats")
-VOICE_OWNER_URL = os.getenv("TELEPAT_VOICE_OWNER_CHECK_URL", "https://voice.quantareon.com/api/voice-model")
 _STORE_NAME = "telepat-settings"
 _FIELD = "avatar_brain"
 _CACHE_SECONDS = 3.0
@@ -65,28 +64,52 @@ async def get_brain() -> str:
     return brain
 
 
+WRONG_PER_HOUR = 10          # 21.11 (stage 4): wrong owner keys from one address per hour, then it is refused
+WRONG_ALL_PER_HOUR = 8       # and unknown keys checked at the engine per hour from everyone (the engine allows 10)
+_wrong: dict[str, list] = {}
+_wrong_all: list = []
+
+
 async def is_owner_key(key: str) -> bool:
+    """21.11: one owner key (STATS_KEY = the engine password); asked at the engine once, in the X-Owner-Key
+    header (not in the address, so it does not stay in logs); a good key is remembered for a week."""
     key = (key or "").strip()
     if not key or len(key) > 300:
         return False
     digest = hashlib.sha256(key.encode()).hexdigest()
-    if time.monotonic() - _good_keys.get(digest, -1e9) < 12 * 3600:
+    if time.monotonic() - _good_keys.get(digest, -1e9) < 7 * 24 * 3600:
         return True
-    # 21.11 (owner): one owner - any of his keys: the admin key (engine /stats) or the engine password
-    # (engine /api/voice-model answers owner: true), so a phone that kept the other one still works
-    ok = False
+    now = time.monotonic()
+    _wrong_all[:] = [t for t in _wrong_all if now - t < 3600]
+    if len(_wrong_all) >= WRONG_ALL_PER_HOUR:
+        logger.warning("Owner key checks paused: too many wrong keys this hour")
+        return False
     try:
         async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
-            response = await client.get(KEY_CHECK_URL, params={"key": key})
-            ok = response.status_code == 200
-            if not ok:
-                second = await client.get(VOICE_OWNER_URL, params={"key": key})
-                ok = second.status_code == 200 and second.json().get("owner") is True
+            response = await client.get(KEY_CHECK_URL, headers={"X-Owner-Key": key})
     except Exception as exc:
         logger.warning("Admin key check unavailable: %s", type(exc).__name__)
         return False
-    if ok:
+    if response.status_code == 200:
         _good_keys[digest] = time.monotonic()
+        return True
+    _wrong_all.append(now)
+    return False
+
+
+async def owner_check(key: str, ip: str) -> bool:
+    """The owner key from a visitor's address: after WRONG_PER_HOUR wrong keys in an hour the address is refused."""
+    now = time.monotonic()
+    ip = ip or "?"
+    marks = [t for t in _wrong.get(ip, []) if now - t < 3600]
+    if len(marks) >= WRONG_PER_HOUR:
+        _wrong[ip] = marks
+        return False
+    ok = await is_owner_key(key)
+    if not ok and (key or "").strip():
+        if len(_wrong) > 20000:
+            _wrong.clear()
+        _wrong[ip] = marks + [now]
     return ok
 
 

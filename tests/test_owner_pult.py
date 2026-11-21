@@ -51,3 +51,14 @@ def test_scenes_switch(monkeypatch):
     assert r["scenes"] is True and r["music"]["idx"] == 2           # other commands keep the switch
     owner_pult._cached = None
     assert c.post("/pult", json={"key": "vlad-key-123", "scenes": False}).json()["scenes"] is False
+
+
+def test_wrong_keys_lock_the_address(monkeypatch):
+    c = _setup(monkeypatch)
+    avatar_brain._wrong.clear()
+    for _ in range(avatar_brain.WRONG_PER_HOUR):
+        assert c.post("/pult", json={"key": "podbor-klyucha", "scenes": True}).status_code == 403
+    # the address is refused now even with the right key, for an hour
+    assert c.post("/pult", json={"key": "vlad-key-123", "scenes": True}).status_code == 403
+    avatar_brain._wrong.clear()
+    assert c.post("/pult", json={"key": "vlad-key-123", "scenes": True}).status_code == 200

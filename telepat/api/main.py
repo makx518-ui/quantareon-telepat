@@ -285,7 +285,7 @@ async def avatar_pass(body: AvatarPassRequest, request: Request) -> dict:
     identity = request.client.host if request.client else "anonymous-avatar"
     if not rate_limiter.allow("avatar_pass", identity, limit=voice_connect_limit()):
         raise HTTPException(status_code=429, detail="avatar_rate_limited", headers={"Retry-After": "60"})
-    if not await avatar_brain.is_owner_key(body.key):
+    if not await avatar_brain.owner_check(body.key, _ip(request)):
         raise HTTPException(status_code=403, detail="owner_key_required")
     return {"pass": door.issue("owner"), "seconds": door.PASS_SECONDS}
 
@@ -397,7 +397,7 @@ async def zapis_owner(request: Request) -> dict:
     if not rate_limiter.allow("zapis_vlad", _ip(request), limit=voice_connect_limit() * 4):
         raise HTTPException(status_code=429, detail="rate_limited", headers={"Retry-After": "60"})
     body = await _json(request)
-    if not await _owner_of(body) and not await avatar_brain.is_owner_key(str(body.get("key") or "")):
+    if not await _owner_of(body) and not await avatar_brain.owner_check(str(body.get("key") or ""), _ip(request)):
         raise HTTPException(status_code=403, detail="owner_key_required")
     change = {k: body[k] for k in ("on", "mest", "close_day", "open_day", "cancel") if k in body}
     if not change:
@@ -413,7 +413,7 @@ async def avatar_chart_view(request: Request) -> dict:
     if not rate_limiter.allow("avatar_karta", _ip(request), limit=voice_connect_limit()):
         raise HTTPException(status_code=429, detail="rate_limited", headers={"Retry-After": "60"})
     body = await _json(request)
-    if not await _owner_of(body) and not await avatar_brain.is_owner_key(str(body.get("key") or "")):
+    if not await _owner_of(body) and not await avatar_brain.owner_check(str(body.get("key") or ""), _ip(request)):
         raise HTTPException(status_code=403, detail="owner_key_required")
     return {"karty": await entry_notes.owner_view()}
 
@@ -452,7 +452,7 @@ async def avatar_brain_set(body: AvatarBrainRequest, request: Request) -> dict:
         raise HTTPException(status_code=429, detail="avatar_rate_limited", headers={"Retry-After": "60"})
     if body.brain.lower() not in (*avatar_brain.BRAINS, avatar_brain.OFF):
         raise HTTPException(status_code=400, detail="unknown_brain")
-    if not await avatar_brain.is_owner_key(body.key):
+    if not await avatar_brain.owner_check(body.key, _ip(request)):
         raise HTTPException(status_code=403, detail="owner_key_required")
     return {"brain": await avatar_brain.set_brain(body.brain)}
 
@@ -476,7 +476,7 @@ async def ghost_set(body: GhostSwitchRequest, request: Request) -> dict:
     identity = request.client.host if request.client else "anonymous-ghost"
     if not rate_limiter.allow("ghost_switch", identity, limit=voice_connect_limit()):
         raise HTTPException(status_code=429, detail="ghost_rate_limited", headers={"Retry-After": "60"})
-    if not await avatar_brain.is_owner_key(body.key):
+    if not await avatar_brain.owner_check(body.key, _ip(request)):
         raise HTTPException(status_code=403, detail="owner_key_required")
     return {"on": await ghost_switch.set_on(body.on)}
 
@@ -503,7 +503,7 @@ async def pult_set(body: PultRequest, request: Request) -> dict:
     # 21.11: his phone and computer share one home address; the key is checked below - 60 presses a minute
     if not rate_limiter.allow("owner_pult", identity, limit=60):
         raise HTTPException(status_code=429, detail="pult_rate_limited", headers={"Retry-After": "60"})
-    if not await avatar_brain.is_owner_key(body.key):
+    if not await avatar_brain.owner_check(body.key, _ip(request)):
         raise HTTPException(status_code=403, detail="owner_key_required")
     given = body.model_fields_set
     music = body.music if "music" in given else owner_pult.KEEP
