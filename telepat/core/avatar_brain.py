@@ -12,6 +12,7 @@ never stored or logged - only a hash of an accepted key, in memory, so it is not
 from __future__ import annotations
 
 import hashlib
+import hmac
 import logging
 import os
 import time
@@ -65,9 +66,8 @@ async def get_brain() -> str:
 
 
 WRONG_PER_HOUR = 10          # 21.11 (stage 4): wrong owner keys from one address per hour, then it is refused
-WRONG_ALL_PER_HOUR = 8       # and unknown keys checked at the engine per hour from everyone (the engine allows 10)
 _wrong: dict[str, list] = {}
-_wrong_all: list = []
+_GOOD_FIELD = "owner_key_sha256"   # the owner's key, remembered (as a hash) across restarts
 
 
 async def is_owner_key(key: str) -> bool:
@@ -79,11 +79,14 @@ async def is_owner_key(key: str) -> bool:
     digest = hashlib.sha256(key.encode()).hexdigest()
     if time.monotonic() - _good_keys.get(digest, -1e9) < 7 * 24 * 3600:
         return True
-    now = time.monotonic()
-    _wrong_all[:] = [t for t in _wrong_all if now - t < 3600]
-    if len(_wrong_all) >= WRONG_ALL_PER_HOUR:
-        logger.warning("Owner key checks paused: too many wrong keys this hour")
-        return False
+    store = _store()
+    try:
+        saved = await store.get.aio(_GOOD_FIELD) if store is not None else _memory.get(_GOOD_FIELD)
+    except Exception:
+        saved = None
+    if isinstance(saved, str) and hmac.compare_digest(saved, digest):
+        _good_keys[digest] = time.monotonic()
+        return True
     try:
         async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
             response = await client.get(KEY_CHECK_URL, headers={"X-Owner-Key": key})
@@ -92,8 +95,14 @@ async def is_owner_key(key: str) -> bool:
         return False
     if response.status_code == 200:
         _good_keys[digest] = time.monotonic()
+        try:
+            if store is not None:
+                await store.put.aio(_GOOD_FIELD, digest)
+            else:
+                _memory[_GOOD_FIELD] = digest
+        except Exception:
+            pass
         return True
-    _wrong_all.append(now)
     return False
 
 
