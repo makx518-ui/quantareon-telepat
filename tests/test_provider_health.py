@@ -43,7 +43,7 @@ def test_readiness_separates_core_from_external_providers(monkeypatch) -> None:
 
 
 
-def test_provider_contract_lists_missing_variable_names_only(monkeypatch) -> None:
+def test_provider_contract_lists_missing_variable_names_only(as_owner, monkeypatch) -> None:
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
@@ -74,7 +74,7 @@ def test_provider_contract_lists_missing_variable_names_only(monkeypatch) -> Non
 
 
 
-def test_production_readiness_lists_runtime_blockers(monkeypatch) -> None:
+def test_production_readiness_lists_runtime_blockers(as_owner, monkeypatch) -> None:
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
@@ -248,7 +248,7 @@ def test_production_readiness_blocks_invalid_configuration(
 
 
 
-def test_launch_summary_groups_runtime_blockers(monkeypatch) -> None:
+def test_launch_summary_groups_runtime_blockers(as_owner, monkeypatch) -> None:
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)

@@ -63,9 +63,14 @@ app = FastAPI(
     docs_url=None, redoc_url=None, openapi_url=None,
 )
 
+# 21.11 (security, stage 5): browsers may call this server only from our sites - quantareon.com (and www),
+# the Amvera copy, the Russian domain and the site's Cloudflare previews; an explicit TELEPAT_CORS_ORIGINS list wins
+OUR_SITES = r"^https://(?:[a-z0-9-]+\.)*(?:quantareon\.com|quantareon\.ru|quantareon-site\.pages\.dev)$|^https://quantareon-ru-vladm\.msk1\.amvera\.tech$"
+_any_site = list(settings.cors_origins) in ([], ["*"])
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=list(settings.cors_origins),
+    allow_origins=[] if _any_site else list(settings.cors_origins),
+    allow_origin_regex=OUR_SITES if _any_site else None,
     allow_credentials=False,
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["*"],
@@ -108,13 +113,23 @@ async def health_providers() -> dict[str, bool]:
     return provider_status()
 
 
+async def _owner_page(request: Request) -> None:
+    """21.11 (security, stage 5): the server's inside pages - only with the owner key (X-Owner-Key or ?key=)."""
+    from telepat.core import avatar_brain
+    key = request.headers.get("x-owner-key") or request.query_params.get("key") or ""
+    if not await avatar_brain.owner_check(key, _ip(request)):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
 @app.get("/health/provider-contract")
-async def health_provider_contract() -> dict[str, object]:
+async def health_provider_contract(request: Request) -> dict[str, object]:
+    await _owner_page(request)
     return provider_contract()
 
 
 @app.get("/health/config-preflight")
-async def health_config_preflight() -> dict[str, object]:
+async def health_config_preflight(request: Request) -> dict[str, object]:
+    await _owner_page(request)
     return configuration_preflight()
 
 
@@ -124,17 +139,20 @@ async def health_readiness() -> dict[str, object]:
 
 
 @app.get("/health/production-readiness")
-async def health_production_readiness() -> dict[str, object]:
+async def health_production_readiness(request: Request) -> dict[str, object]:
+    await _owner_page(request)
     return production_readiness_status()
 
 
 @app.get("/health/launch-summary")
-async def health_launch_summary() -> dict[str, object]:
+async def health_launch_summary(request: Request) -> dict[str, object]:
+    await _owner_page(request)
     return launch_summary_status()
 
 
 @app.get("/health/metrics")
-async def health_metrics() -> dict[str, object]:
+async def health_metrics(request: Request) -> dict[str, object]:
+    await _owner_page(request)
     return {
         "privacy": "no_user_content",
         "stages": runtime_metrics.snapshot(),
@@ -142,7 +160,8 @@ async def health_metrics() -> dict[str, object]:
 
 
 @app.get("/health/privacy")
-async def health_privacy() -> dict[str, object]:
+async def health_privacy(request: Request) -> dict[str, object]:
+    await _owner_page(request)
     return privacy_status()
 
 
