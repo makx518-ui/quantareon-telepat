@@ -500,7 +500,8 @@ async def pult_set(body: PultRequest, request: Request) -> dict:
     """20.11 (owner): change the remote; only with the owner's admin key. Absent fields stay as they are."""
     from telepat.core import avatar_brain, owner_pult
     identity = request.client.host if request.client else "anonymous-pult"
-    if not rate_limiter.allow("owner_pult", identity, limit=voice_connect_limit()):
+    # 21.11: his phone and computer share one home address; the key is checked below - 60 presses a minute
+    if not rate_limiter.allow("owner_pult", identity, limit=60):
         raise HTTPException(status_code=429, detail="pult_rate_limited", headers={"Retry-After": "60"})
     if not await avatar_brain.is_owner_key(body.key):
         raise HTTPException(status_code=403, detail="owner_key_required")
