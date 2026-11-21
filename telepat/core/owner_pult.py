@@ -24,7 +24,7 @@ KEEP = object()
 
 
 def _empty() -> dict:
-    return {"music": None, "ghost": None, "scenes": True}
+    return {"music": None, "ghost": None, "scenes": False}
 
 
 def _clean(value) -> dict:
@@ -35,8 +35,8 @@ def _clean(value) -> dict:
             out["music"] = {"idx": m["idx"], "id": m["id"]}
         if isinstance(g, dict) and isinstance(g.get("id"), int):
             out["ghost"] = {"id": g["id"]}
-        if value.get("scenes") is False:          # 21.11: the cabinet scenes after the greeting, on by default
-            out["scenes"] = False
+        if value.get("scenes") is True:           # 21.11: the cabinet scenes after the greeting - off unless he turns them on
+            out["scenes"] = True
     return out
 
 
