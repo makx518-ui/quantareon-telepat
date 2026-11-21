@@ -24,6 +24,7 @@ BRAINS = ("gpt", "qwen", "sonnet")
 OFF = "off"                 # 12.11 (owner): the pressed button pressed again - no live avatar at all
 DEFAULT = os.getenv("TELEPAT_AVATAR_BRAIN_DEFAULT", "gpt")      # nothing chosen yet: tests go on GPT
 KEY_CHECK_URL = os.getenv("TELEPAT_ADMIN_KEY_CHECK_URL", "https://voice.quantareon.com/stats")
+VOICE_OWNER_URL = os.getenv("TELEPAT_VOICE_OWNER_CHECK_URL", "https://voice.quantareon.com/api/voice-model")
 _STORE_NAME = "telepat-settings"
 _FIELD = "avatar_brain"
 _CACHE_SECONDS = 3.0
@@ -71,16 +72,22 @@ async def is_owner_key(key: str) -> bool:
     digest = hashlib.sha256(key.encode()).hexdigest()
     if time.monotonic() - _good_keys.get(digest, -1e9) < 12 * 3600:
         return True
+    # 21.11 (owner): one owner - any of his keys: the admin key (engine /stats) or the engine password
+    # (engine /api/voice-model answers owner: true), so a phone that kept the other one still works
+    ok = False
     try:
         async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
             response = await client.get(KEY_CHECK_URL, params={"key": key})
+            ok = response.status_code == 200
+            if not ok:
+                second = await client.get(VOICE_OWNER_URL, params={"key": key})
+                ok = second.status_code == 200 and second.json().get("owner") is True
     except Exception as exc:
         logger.warning("Admin key check unavailable: %s", type(exc).__name__)
         return False
-    if response.status_code == 200:
+    if ok:
         _good_keys[digest] = time.monotonic()
-        return True
-    return False
+    return ok
 
 
 async def set_brain(brain: str) -> str:
