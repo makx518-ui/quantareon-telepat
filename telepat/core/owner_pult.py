@@ -2,7 +2,8 @@
 
 Two commands from his admin page, kept in the same Modal Dict as the brain and ghost switches:
   * music - «play this gramophone song now» ({idx, id}); cleared by «Снять выбор» -> the usual rotation;
-  * ghost - «show the ghost now» ({id}); cleared by pressing the green dot again.
+  * ghost - «show the ghost now» ({id}); cleared by pressing the green dot again;
+  * scenes - 21.11: the cabinet scenes after the greeting (smoker, Ksyu, the starry sky) on/off for everyone.
 Every page reads GET /pult every few seconds and runs a command once (by its id). Only the owner can change it:
 the request carries his admin key, checked exactly like the brain and ghost switches.
 """
@@ -23,7 +24,7 @@ KEEP = object()
 
 
 def _empty() -> dict:
-    return {"music": None, "ghost": None}
+    return {"music": None, "ghost": None, "scenes": True}
 
 
 def _clean(value) -> dict:
@@ -34,6 +35,8 @@ def _clean(value) -> dict:
             out["music"] = {"idx": m["idx"], "id": m["id"]}
         if isinstance(g, dict) and isinstance(g.get("id"), int):
             out["ghost"] = {"id": g["id"]}
+        if value.get("scenes") is False:          # 21.11: the cabinet scenes after the greeting, on by default
+            out["scenes"] = False
     return out
 
 
@@ -57,7 +60,7 @@ async def get() -> dict:
     return dict(state)
 
 
-async def set(*, music=KEEP, ghost=KEEP) -> dict:
+async def set(*, music=KEEP, ghost=KEEP, scenes=KEEP) -> dict:
     """music: song index (int) or None to clear; ghost: True to show now, False to clear."""
     global _cached
     try:
@@ -69,6 +72,8 @@ async def set(*, music=KEEP, ghost=KEEP) -> dict:
         state["music"] = None if music is None else {"idx": int(music), "id": now}
     if ghost is not KEEP:
         state["ghost"] = {"id": now} if ghost else None
+    if scenes is not KEEP:
+        state["scenes"] = bool(scenes)
     store = avatar_brain._store()
     if store is not None:
         await store.put.aio(_FIELD, state)

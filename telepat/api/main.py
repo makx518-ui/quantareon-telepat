@@ -485,6 +485,7 @@ class PultRequest(BaseModel):
     key: str
     music: int | None = None
     ghost: bool | None = None
+    scenes: bool | None = None
 
 
 @app.get("/pult")
@@ -508,7 +509,8 @@ async def pult_set(body: PultRequest, request: Request) -> dict:
     if music is not owner_pult.KEEP and music is not None and not 0 <= music < 200:
         raise HTTPException(status_code=400, detail="bad_song")
     ghost = bool(body.ghost) if "ghost" in given else owner_pult.KEEP
-    return await owner_pult.set(music=music, ghost=ghost)
+    scenes = bool(body.scenes) if "scenes" in given else owner_pult.KEEP
+    return await owner_pult.set(music=music, ghost=ghost, scenes=scenes)
 
 
 @app.post("/session/astro", response_model=AstroSessionResponse)

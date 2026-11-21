@@ -18,7 +18,7 @@ def _setup(monkeypatch):
 
 def test_pult_needs_owner_key(monkeypatch):
     c = _setup(monkeypatch)
-    assert c.get("/pult").json() == {"music": None, "ghost": None}
+    assert c.get("/pult").json() == {"music": None, "ghost": None, "scenes": True}
     assert c.post("/pult", json={"key": "chuzhoy-klyuch", "music": 2}).status_code == 403
     assert c.get("/pult").json()["music"] is None
 
@@ -36,5 +36,18 @@ def test_song_and_ghost_set_and_cleared(monkeypatch):
     assert r["music"] is None and r["ghost"] is not None
     owner_pult._cached = None
     r = c.post("/pult", json={"key": "vlad-key-123", "ghost": False}).json()
-    assert r == {"music": None, "ghost": None}
+    assert r == {"music": None, "ghost": None, "scenes": True}
     assert c.post("/pult", json={"key": "vlad-key-123", "music": 999}).status_code == 400
+
+
+def test_scenes_switch(monkeypatch):
+    c = _setup(monkeypatch)
+    assert c.post("/pult", json={"key": "chuzhoy-klyuch", "scenes": False}).status_code == 403
+    r = c.post("/pult", json={"key": "vlad-key-123", "scenes": False}).json()
+    assert r["scenes"] is False
+    owner_pult._cached = None
+    assert c.get("/pult").json()["scenes"] is False
+    r = c.post("/pult", json={"key": "vlad-key-123", "music": 2}).json()
+    assert r["scenes"] is False and r["music"]["idx"] == 2          # other commands keep the switch
+    owner_pult._cached = None
+    assert c.post("/pult", json={"key": "vlad-key-123", "scenes": True}).json()["scenes"] is True
