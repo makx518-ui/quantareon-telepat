@@ -20,6 +20,12 @@ jobs:
       - name: Install Edge TTS client
         run: python3 -m pip install --disable-pip-version-check edge-tts
 
+      - name: Install audio processing tools
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg >/dev/null
+
       - name: Get a public recording of the same Microsoft Andrew voice
         shell: bash
         run: |
