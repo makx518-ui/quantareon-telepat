@@ -1,0 +1,3 @@
+Source: https://github.com/iioSnail/read_video_generation (public Edge TTS sample, voice en-US-AndrewMultilingualNeural).
+This is NOT a render from the private quantareon Azure credentials or the site's empathetic style.
+Ghost chain approximation: rubberband tempo=0.94 pitch=1.5 formant=shifted; highpass=145 Hz; 300/3600 Hz EQ; loudnorm -18 LUFS.
