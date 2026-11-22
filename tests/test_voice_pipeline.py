@@ -379,7 +379,17 @@ def test_unexpected_deepgram_disconnect_calls_callback() -> None:
     assert stt._connected is False
 
 
-def test_voice_session_closes_browser_when_stt_disconnects() -> None:
+def _no_sleep(monkeypatch) -> None:
+    import telepat.voice.session as voice_session
+
+    async def instant(_seconds):
+        return None
+
+    monkeypatch.setattr(voice_session.asyncio, "sleep", instant)
+
+
+def test_voice_session_closes_browser_when_stt_cannot_reconnect(monkeypatch) -> None:
+    _no_sleep(monkeypatch)
     websocket = _FakeVoiceWebSocket()
     session = VoiceSession(
         websocket,
@@ -388,19 +398,50 @@ def test_voice_session_closes_browser_when_stt_disconnects() -> None:
         language="ru",
     )
 
+    async def fail():
+        raise RuntimeError("deepgram down")
+
+    session.stt.connect = fail
     asyncio.run(session._on_stt_disconnect())
 
     assert websocket.messages == [
+        {"type": "stt", "state": "lost"},
         {
             "type": "error",
             "stage": "stt",
             "message": "Deepgram disconnected",
-        }
+        },
     ]
     assert websocket.closed == (
         1011,
         "upstream stt disconnected",
     )
+
+
+def test_voice_session_reconnects_stt_and_keeps_the_talk(monkeypatch) -> None:
+    """22.11 (owner's launch log): a dropped recognizer no longer ends the talk."""
+    _no_sleep(monkeypatch)
+    websocket = _FakeVoiceWebSocket()
+    session = VoiceSession(
+        websocket,
+        user_id="u",
+        session_id="s",
+        language="ru",
+    )
+    tries = []
+
+    async def flaky():
+        tries.append(1)
+        if len(tries) == 1:
+            raise RuntimeError("still down")
+
+    session.stt.connect = flaky
+    asyncio.run(session._on_stt_disconnect())
+
+    assert websocket.messages[0] == {"type": "stt", "state": "lost"}
+    assert websocket.messages[1]["type"] == "stt" and websocket.messages[1]["state"] == "back"
+    assert websocket.messages[1]["attempt"] == 2
+    assert websocket.closed is None
 
 
 

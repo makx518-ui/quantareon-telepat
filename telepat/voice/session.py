@@ -1123,8 +1123,25 @@ class VoiceSession:
         )
 
     async def _on_stt_disconnect(self) -> None:
-        """Fail the browser voice socket when the upstream STT stream dies."""
+        """22.11 (owner's launch log, «зависания»): Deepgram's stream dropping used to close the whole talk -
+        the face stayed on the screen, deaf. Now the recognizer is reconnected (three tries: 0.5, 1.5, 3 s) and
+        the board is told; only if all fail is the talk closed as before."""
         if self._closed:
+            return
+        lost_at = monotonic()
+        await self._send_quiet({"type": "stt", "state": "lost"})
+        for attempt, pause in enumerate((0.5, 1.5, 3.0), start=1):
+            await asyncio.sleep(pause)
+            if self._closed:
+                return
+            try:
+                await self.stt.close()
+                await self.stt.connect()
+            except Exception as exc:
+                logger.warning("Deepgram reconnect %s failed: %s", attempt, type(exc).__name__)
+                continue
+            await self._send_quiet({"type": "stt", "state": "back", "attempt": attempt,
+                                    "ms": round((monotonic() - lost_at) * 1000)})
             return
 
         try:
@@ -1432,6 +1449,9 @@ class VoiceSession:
                 # said «я выдал, не дождавшись ответа» - what was found stays known for the talk (last 4)
                 known = [k for k in self._known if k not in found][-4:]
                 self._known = (self._known + [f for f in found if f.get("text")])[-6:]
+                # 22.11 (owner's launch log): the board's watchdog names the stage an answer is stuck on
+                await self._send_quiet({"type": "stage", "turn_id": turn_id, "stage": "think",
+                                        "brain": route.brain if route else ""})
                 stream = orchestrator.stream_chat(
                     ChatRequest(message=transcript, user_id=self.user_id, session_id=self.session_id,
                                 language=language, request_id=f"voice-{self._connection_id}-{turn_id}",
@@ -1488,6 +1508,8 @@ class VoiceSession:
                                 spoken_turn["planned"].append(phrase)
                                 if first:
                                     timings["first_phrase_ms"] = round((monotonic() - heard_at) * 1000)
+                                    await self._send_quiet({"type": "stage", "turn_id": turn_id, "stage": "phrase",
+                                                            "ms": timings["first_phrase_ms"]})
                                 first = False
                                 spoken_total += len(phrase)
                                 await phrases.put(phrase)
