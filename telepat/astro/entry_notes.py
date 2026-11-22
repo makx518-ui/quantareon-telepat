@@ -321,6 +321,12 @@ class EntryChart:
             await notify(f"Карта входа посчитана: асцендент {self.asc}")
             self.state = "reading"
             await self._read(data.get("polka", ""), notify)
+            # 22.11 (owner): «аватар как суточный» - the notes pass the day's machine check (degrees, aspects,
+            # «на асценденте») on the engine; no answer - the notes stay as Sonnet wrote them
+            fixed = await _sverka(self.moment, self.place, self.notes)
+            if fixed is not None:
+                self.notes, n = fixed
+                await notify(f"Машина сверила карту входа: правок {n}")
             self.state = "ready"
             await notify("Сонет прочитал карту входа" + (f" · ${self.cost:.2f}" if self.cost else ""))
             await _keep(self)
@@ -649,6 +655,26 @@ async def _engine(moment: datetime, place: dict) -> dict:
             last = exc
         await asyncio.sleep(5)
     raise last or RuntimeError("engine")
+
+
+async def _sverka(moment: datetime, place: dict, notes: str) -> tuple[str, int] | None:
+    """22.11: the engine's machine check of the daily horoscope, run on the avatar's notes (/api/avatar/sverka)."""
+    if not (notes or "").strip():
+        return None
+    body = {"iso": moment.isoformat(), "lat": place.get("lat"), "lon": place.get("lon"),
+            "tz_name": place.get("tz") or "Europe/Samara", "mesto": place.get("city") or "", "tekst": notes}
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0)) as client:
+            r = await client.post(ENGINE_URL + "/api/avatar/sverka", json=body)
+        data = r.json()
+        text = data.get("tekst") if r.status_code == 200 and data.get("ok") else None
+        if not text or len(text) < len(notes) * 0.9:     # a broken answer never replaces the notes
+            logger.warning("Entry chart check skipped: HTTP %s", r.status_code)
+            return None
+        return text, int(data.get("pravok") or 0)
+    except Exception as exc:
+        logger.warning("Entry chart check failed: %s", type(exc).__name__)
+        return None
 
 
 def chart_for(user_id: str | None, place: dict | None, entry_iso: str | None) -> EntryChart | None:

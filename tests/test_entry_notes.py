@@ -1,4 +1,5 @@
 import asyncio
+import pytest
 from datetime import date, datetime, timedelta, timezone
 
 from telepat.astro import entry_notes as E
@@ -112,12 +113,18 @@ def test_run_flow_with_fake_engine_and_sonnet(monkeypatch):
     async def notify(t):
         told.append(t)
 
+    async def fake_sverka(moment, place, notes):
+        assert notes == "## СУТЬ\nx\n## СФЕРЫ\ny"
+        return notes.replace("x", "x сверено"), 1
+
     monkeypatch.setattr(E, "_engine", fake_engine)
+    monkeypatch.setattr(E, "_sverka", fake_sverka)
     monkeypatch.setattr(E.EntryChart, "_read", fake_read)
     c = E.EntryChart(datetime(2026, 11, 13, 1, 18, tzinfo=timezone.utc), PLACE)
     asyncio.run(c._run(notify))
     assert c.state == "ready" and c.asc == "Весы 23" and len(c.days) == 31
     assert told[0].startswith("Считаю карту входа: 13.11 05:18:00, Ижевск") and "Весы 23" in told[1] and "$0.27" in told[-1]
+    assert "x сверено" in c.notes and "Машина сверила карту входа: правок 1" in told
     assert "ФАКТ МАШИНЫ" in c.days_block("а завтра?", TODAY)
 
 
@@ -319,3 +326,68 @@ def test_the_moon_of_the_minute_from_the_machine():
     line = c.moon_now(datetime(2026, 11, 14, 12, 30, tzinfo=timezone.utc))
     assert "по второму дому корня (деньги, ресурсы, своё) до вс 15.11 15:32" in line and "потом — третий дом" in line
     assert "сегодня в 20:42 — Луна секстиль Солнце корня («видимая потеря» открывает дверь к «идеал»)" in line
+
+
+_REAL_SVERKA = E._sverka
+
+
+@pytest.fixture(autouse=True)
+def _no_engine_check(monkeypatch):
+    """The engine's check is a network call: off in every test unless the test puts its own."""
+    async def none(moment, place, notes):
+        return None
+    monkeypatch.setattr(E, "_sverka", none)
+
+
+class _Resp:
+    def __init__(self, code, data):
+        self.status_code, self._data = code, data
+
+    def json(self):
+        return self._data
+
+
+class _Client:
+    """httpx.AsyncClient stand-in: returns one prepared answer and keeps the body sent."""
+    sent = []
+
+    def __init__(self, answer):
+        self.answer = answer
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+    async def post(self, url, json):
+        _Client.sent.append((url, json))
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+def _with_answer(monkeypatch, answer):
+    monkeypatch.setattr(E.httpx, "AsyncClient", lambda **k: _Client(answer))
+
+
+def test_sverka_takes_the_engine_check(monkeypatch):
+    """22.11 (owner): the avatar's notes pass the same machine check as the daily horoscope."""
+    notes = "## СУТЬ\nЛуна в тридцатом градусе Тельца."
+    _with_answer(monkeypatch, _Resp(200, {"ok": True, "tekst": notes.replace("тридцатом", "первом"), "pravok": 1}))
+    got = asyncio.run(_REAL_SVERKA(datetime(2026, 11, 22, 12, 0, tzinfo=timezone.utc), PLACE, notes))
+    assert got == ("## СУТЬ\nЛуна в первом градусе Тельца.", 1)
+    url, body = _Client.sent[-1]
+    assert url.endswith("/api/avatar/sverka") and body["tekst"] == notes and body["tz_name"]
+
+
+def test_sverka_never_breaks_the_notes(monkeypatch):
+    moment = datetime(2026, 11, 22, 12, 0, tzinfo=timezone.utc)
+    notes = "## СУТЬ\n" + "текст " * 50
+    _with_answer(monkeypatch, _Resp(500, {"ok": False}))
+    assert asyncio.run(_REAL_SVERKA(moment, PLACE, notes)) is None
+    _with_answer(monkeypatch, _Resp(200, {"ok": True, "tekst": "обрывок", "pravok": 0}))
+    assert asyncio.run(_REAL_SVERKA(moment, PLACE, notes)) is None          # a short answer is not taken
+    _with_answer(monkeypatch, RuntimeError("engine down"))
+    assert asyncio.run(_REAL_SVERKA(moment, PLACE, notes)) is None
+    assert asyncio.run(_REAL_SVERKA(moment, PLACE, "  ")) is None
