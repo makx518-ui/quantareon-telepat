@@ -22,6 +22,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install Edge TTS client
+        run: python3 -m pip install --disable-pip-version-check edge-tts
+
       - name: Synthesize Andrew with the existing Azure Speech settings
         shell: bash
         run: |
@@ -40,12 +43,30 @@ jobs:
           voice = os.environ.get("AZURE_TTS_VOICE") or "en-US-AndrewMultilingualNeural"
           style = os.environ.get("AZURE_TTS_STYLE") or "empathetic"
           if not (key and region):
-              raise SystemExit("Azure Speech key or region missing in repository secrets")
+              print("Azure Speech key/region unavailable; trying Microsoft Edge TTS")
 
           samples = {
               "en": ("en-US", "Hello, Vlad. This is Andrew. Let's hear what happens to my voice after the ghost's transformation."),
               "ru": ("ru-RU", "Здравствуй, Влад. Это Андрей. Давай послушаем, как изменится мой голос после превращения в привидение."),
           }
+          if not (key and region):
+              import asyncio
+              import edge_tts
+
+              async def synthesize_with_edge():
+                  for tag, (_, words) in samples.items():
+                      output = out / f"andrew-{tag}-original.mp3"
+                      tts = edge_tts.Communicate(
+                          words, voice="en-US-AndrewMultilingualNeural",
+                          rate="+0%", pitch="-15Hz", volume="+15%",
+                      )
+                      await tts.save(str(output))
+                      if output.stat().st_size < 1000:
+                          raise RuntimeError("Edge TTS returned unexpectedly short audio")
+                      print(f"Edge Andrew {tag}: {output.stat().st_size} bytes")
+
+              asyncio.run(synthesize_with_edge())
+              raise SystemExit(0)
           host = f"{region}.tts.speech.microsoft.com"
           print("Azure region format:", {"length": len(region), "alphanumeric": region.isalnum(), "contains_dot": "." in region})
           for checked_host in ("eastus.tts.speech.microsoft.com", host):
