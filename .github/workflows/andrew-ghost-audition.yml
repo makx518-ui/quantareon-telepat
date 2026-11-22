@@ -1,0 +1,112 @@
+name: Andrew voice through ghost filter (private audition)
+
+on:
+  push:
+    branches:
+      - codex/andrew-ghost-audition-20261122
+    paths:
+      - .github/workflows/andrew-ghost-audition.yml
+
+permissions:
+  contents: write
+
+jobs:
+  audition:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      AZURE_SPEECH_KEY: \${{ secrets.AZURE_SPEECH_KEY }}
+      AZURE_SPEECH_REGION: \${{ secrets.AZURE_SPEECH_REGION }}
+      AZURE_TTS_VOICE: \${{ secrets.AZURE_TTS_VOICE }}
+      AZURE_TTS_STYLE: \${{ secrets.AZURE_TTS_STYLE }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Synthesize Andrew with the existing Azure Speech settings
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import html
+          import os
+          import pathlib
+          import urllib.error
+          import urllib.request
+
+          out = pathlib.Path("auditions/andrew-ghost-20261122")
+          out.mkdir(parents=True, exist_ok=True)
+          key = os.environ.get("AZURE_SPEECH_KEY", "")
+          region = os.environ.get("AZURE_SPEECH_REGION", "")
+          voice = os.environ.get("AZURE_TTS_VOICE") or "en-US-AndrewMultilingualNeural"
+          style = os.environ.get("AZURE_TTS_STYLE") or "empathetic"
+          if not (key and region):
+              raise SystemExit("Azure Speech key or region missing in repository secrets")
+
+          samples = {
+              "en": ("en-US", "Hello, Vlad. This is Andrew. Let's hear what happens to my voice after the ghost's transformation."),
+              "ru": ("ru-RU", "Здравствуй, Влад. Это Андрей. Давай послушаем, как изменится мой голос после превращения в привидение."),
+          }
+          url = f"https://{region}.tts.speech.microsoft.com/cognitiveservices/v1"
+          headers = {
+              "Ocp-Apim-Subscription-Key": key,
+              "Content-Type": "application/ssml+xml",
+              "X-Microsoft-OutputFormat": "audio-24khz-48kbitrate-mono-mp3",
+              "User-Agent": "quantareon-telepat-audition",
+          }
+          def xml(text, locale, use_style):
+              words = f'<lang xml:lang="{locale}">{html.escape(text)}</lang>'
+              if use_style:
+                  words = f'<mstts:express-as style="{html.escape(style, quote=True)}">{words}</mstts:express-as>'
+              return (
+                  '<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" '
+                  'xmlns:mstts="https://www.w3.org/2001/mstts" '
+                  f'xml:lang="{locale}"><voice name="{html.escape(voice, quote=True)}">'
+                  f'{words}</voice></speak>'
+              )
+          for tag, (locale, words) in samples.items():
+              for with_style in (True, False):
+                  req = urllib.request.Request(
+                      url, data=xml(words, locale, with_style).encode("utf-8"),
+                      headers=headers, method="POST"
+                  )
+                  try:
+                      with urllib.request.urlopen(req, timeout=50) as response:
+                          mp3 = response.read()
+                      if len(mp3) < 1000:
+                          raise RuntimeError("Azure Speech returned unexpectedly short audio")
+                      (out / f"andrew-{tag}-original.mp3").write_bytes(mp3)
+                      print(f"Azure {locale} generated: {len(mp3)} bytes; style={style if with_style else 'default'}")
+                      break
+                  except urllib.error.HTTPError as exc:
+                      if with_style and exc.code == 400:
+                          print("Azure rejected expressive style; retrying with default style")
+                          continue
+                      raise RuntimeError(f"Azure TTS failed (HTTP {exc.code})") from exc
+          PY
+
+      - name: Apply the ghost processing chain to Andrew
+        shell: bash
+        run: |
+          ffmpeg -hide_banner -filters | grep -q rubberband
+          for lang in en ru; do
+            ffmpeg -hide_banner -loglevel error -y \
+              -i "auditions/andrew-ghost-20261122/andrew-\${lang}-original.mp3" \
+              -af "rubberband=tempo=0.94:pitch=1.5:formant=shifted,highpass=f=145,equalizer=f=300:t=q:w=1:g=2,equalizer=f=3600:t=q:w=1:g=1.5,loudnorm=I=-18:TP=-1.5:LRA=9" \
+              -ar 24000 -ac 1 -codec:a libmp3lame -b:a 96k \
+              "auditions/andrew-ghost-20261122/andrew-\${lang}-ghost-filter.mp3"
+          done
+          sha256sum auditions/andrew-ghost-20261122/*.mp3
+
+      - name: Save test clips only to the audition branch
+        shell: bash
+        run: |
+          git config user.name quantareon-audition-bot
+          git config user.email quantareon-audition-bot@users.noreply.github.com
+          git add auditions/andrew-ghost-20261122/
+          git commit -m "Add original and ghost-filtered Andrew audition clips"
+          git push origin HEAD:refs/heads/codex/andrew-ghost-audition-20261122
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: andrew-ghost-audition
+          path: auditions/andrew-ghost-20261122/*.mp3
+          retention-days: 14
