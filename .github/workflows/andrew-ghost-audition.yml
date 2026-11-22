@@ -15,10 +15,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 12
     env:
-      AZURE_SPEECH_KEY: \${{ secrets.AZURE_SPEECH_KEY }}
-      AZURE_SPEECH_REGION: \${{ secrets.AZURE_SPEECH_REGION }}
-      AZURE_TTS_VOICE: \${{ secrets.AZURE_TTS_VOICE }}
-      AZURE_TTS_STYLE: \${{ secrets.AZURE_TTS_STYLE }}
+      AZURE_SPEECH_KEY: ${{ secrets.AZURE_SPEECH_KEY }}
+      AZURE_SPEECH_REGION: ${{ secrets.AZURE_SPEECH_REGION }}
+      AZURE_TTS_VOICE: ${{ secrets.AZURE_TTS_VOICE }}
+      AZURE_TTS_STYLE: ${{ secrets.AZURE_TTS_STYLE }}
     steps:
       - uses: actions/checkout@v4
 
@@ -89,10 +89,10 @@ jobs:
           ffmpeg -hide_banner -filters | grep -q rubberband
           for lang in en ru; do
             ffmpeg -hide_banner -loglevel error -y \
-              -i "auditions/andrew-ghost-20261122/andrew-\${lang}-original.mp3" \
+              -i "auditions/andrew-ghost-20261122/andrew-${lang}-original.mp3" \
               -af "rubberband=tempo=0.94:pitch=1.5:formant=shifted,highpass=f=145,equalizer=f=300:t=q:w=1:g=2,equalizer=f=3600:t=q:w=1:g=1.5,loudnorm=I=-18:TP=-1.5:LRA=9" \
               -ar 24000 -ac 1 -codec:a libmp3lame -b:a 96k \
-              "auditions/andrew-ghost-20261122/andrew-\${lang}-ghost-filter.mp3"
+              "auditions/andrew-ghost-20261122/andrew-${lang}-ghost-filter.mp3"
           done
           sha256sum auditions/andrew-ghost-20261122/*.mp3
 
