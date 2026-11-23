@@ -495,3 +495,18 @@ def test_every_timed_event_of_the_day_reaches_sonnet():
     out = E._moon_day(day)
     assert "В 13:31 Меркурий" in out and "В 23:09 Венера" in out and "23.11 23:09 · Венера трин" in out
     assert "точка сборки" not in out
+
+
+def test_sonnet_reads_the_new_shelf_by_the_owners_critique():
+    """23.11 (owner): Sonnet reads the machine's shelf section by section, the Moon only from section 3, and the
+    avatar uses it in the talk."""
+    from telepat.config.prompt_loader import load_prompt
+    notes = load_prompt("astro_notes.md")
+    for rule in ("КАК УСТРОЕНА ПОЛОЧКА", "ДВА СЛОЯ ДОМОВ", "ДВА СЛОЯ ВРЕМЕНИ", "СОБЫТИЙ НЕ ПРЕДСКАЗЫВАЙ",
+                 "СЕКТА (шапка полочки)", "СИЛА ПЛАНЕТ", "РЕЦЕПЦИЯ", "ПУСТОЙ ДОМ НЕ «ПУСТ»",
+                 "ЛУННЫЙ ДЕНЬ — символ и смысл ТОЛЬКО из полочки", "ПРОВЕРКА ПЕРЕД ОТДАЧЕЙ",
+                 "ВСЁ О ЛУНЕ ЛЕЖИТ В РАЗДЕЛЕ 3 ПОЛОЧКИ", "СОЛНЦЕ И ЛУНА ВМЕСТЕ", "ПО ЗНАКУ", "«ЧТО ТЯНЕТ»"):
+        assert rule in notes, rule
+    avatar = load_prompt("avatar.md")
+    assert "ЭМОЦИОНАЛЬНЫЙ ФОН БЕРИ С ОДНОЙ ПОЛОЧКИ" in avatar and "какой сегодня лунный день" in avatar
+    assert "Говори о тенденциях и состоянии, а не о событиях" in avatar
