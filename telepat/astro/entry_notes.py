@@ -42,7 +42,7 @@ OPENROUTER = "https://openrouter.ai/api/v1/chat/completions"
 _METHOD_DIR = Path(__file__).resolve().parent / "method"
 # 23.11 (owner): «сквозной сценарий от зарождения асцендента - намерение, откуда кармика, развитие; Луна - главный
 # фон суточного; лунный день в той же обойме» - the notes go the way the site's day horoscope reads a chart
-_SECTIONS = ("НАМЕРЕНИЕ", "КАРМИЧЕСКАЯ ОСЬ", "ЯДРО ДНЯ И ЛУННЫЙ ДЕНЬ", "ЛУНА — ЭМОЦИОНАЛЬНЫЙ ФОН",
+_SECTIONS = ("НАМЕРЕНИЕ", "КАРМИЧЕСКАЯ ОСЬ", "ЛУНА И ЛУННЫЙ ДЕНЬ — ЭМОЦИОНАЛЬНЫЙ ФОН", "СОЛНЦЕ — КУДА НАПРАВЛЕН ДЕНЬ",
              "СКВОЗНОЙ СЦЕНАРИЙ ДНЯ", "НЕРВ ДНЯ", "РАССКАЗ О ДНЕ", "СЦЕНАРИЙ НЕДЕЛИ И МЕСЯЦА",
              "ПСИХОЛОГИЧЕСКИЙ ПОРТРЕТ И ПОДХОД", "ЕСЛИ РАЗГОВОР ПОЙДЁТ О")
 
@@ -544,7 +544,7 @@ def _remote() -> bool:
 
 
 # 23.11: the reading method changed (the site's day method, the lunar day) - charts read the old way are read anew
-_METHOD = "2"
+_METHOD = "3"
 
 
 def _snap_name(key: tuple[str, str]) -> str:
