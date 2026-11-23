@@ -929,7 +929,9 @@ class VoiceSession:
         response_active = self._response_task is not None and not self._response_task.done()
         if response_active:
             self._response_task.cancel()
-        if self.audio_mode == "pcm" and (response_active or self._audio_playback_active):
+        # 23.11: the voice may be all sent yet still heard (until _playback_until) - keep where it stops then too
+        if self.audio_mode == "pcm" and (response_active or self._audio_playback_active
+                                         or monotonic() < self._playback_until):
             self._remember_interruption()
         if response_active or self._audio_playback_active:
             interrupted = self._playback_turn_id if self._audio_playback_active else self._active_turn_id
@@ -1260,10 +1262,12 @@ class VoiceSession:
             preparing = self._response_task is not None and not self._response_task.done()
             playing_now = self._audio_playback_active and monotonic() < self._playback_until
             over_him = preparing or playing_now or heard_at <= self._playback_until + 0.5
+            # 23.11 (owner): «любые слова должны его останавливать… он должен остановиться и потом продолжить,
+            # если я молчу» - a nod over the avatar stops him too; if that was all he said, the avatar goes on from
+            # where it stopped (the cut answer's rest, below), not a new answer
             if over_him and is_backchannel(transcript):
-                self._trace("nod (he goes on)", transcript)
-                await self._send_quiet({"type": "nod", "text": transcript, "turn_id": turn_id})
-                continue
+                self._trace("nod over him (stops, then goes on)", transcript)
+                await self._stop_voice_now()
             # 23.11 (owner's test): «брат, подожди» came after his voice ended while the avatar still spoke
             # (the voice had all been sent, so «playing» was already off) - his voice is stopped whenever
             # the words came during it, and the browser is told even if nothing is left to cancel here
