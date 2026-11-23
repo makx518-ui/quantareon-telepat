@@ -510,3 +510,34 @@ def test_sonnet_reads_the_new_shelf_by_the_owners_critique():
     avatar = load_prompt("avatar.md")
     assert "ЭМОЦИОНАЛЬНЫЙ ФОН БЕРИ С ОДНОЙ ПОЛОЧКИ" in avatar and "какой сегодня лунный день" in avatar
     assert "Говори о тенденциях и состоянии, а не о событиях" in avatar
+
+
+def test_critique_round_two_sonnet_rules_and_the_whole_perspective(monkeypatch):
+    """23.11 (owner, round 2): no astro words in the spoken story, inner states only as a possibility, benefic out of
+    sect, figures main / secondary, and the whole 30-day perspective (each day's sense, transits) reaches Sonnet."""
+    from telepat.config.prompt_loader import load_prompt
+    notes = load_prompt("astro_notes.md")
+    assert "БЕЗ АСТРОЛОГИЧЕСКИХ СЛОВ" in notes and "«полнолуния»" in notes and "четырнадцатый лунный день" in notes
+    assert "может прийти\n    ясность" in notes or "может прийти ясность" in notes.replace("\n    ", " ")
+    assert "Благодетель вне секты" in notes and "ОСНОВНАЯ (из планет)" in notes and "второстепенная" in notes
+    assert "СТЕРЖНИ СРОКА ⭐" in notes and "дни 1–7 по одному" in notes
+
+    async def fake_engine(moment, place):
+        return {"ok": True, "asc": "Стрелец 15", "srok": "СЖАТЫЙ", "srok_chtenie": "ВСЯ РАЗВЁРТКА ⭐ 15.12", "dni": [],
+                "polka": "ПОЛКА"}
+
+    sent = {}
+
+    async def fake_read(self, polka, notify):
+        sent["srok_read"] = self.srok_read
+        self.notes = "## 1. НАМЕРЕНИЕ — АСЦЕНДЕНТ\nx"
+
+    async def notify(t):
+        pass
+
+    monkeypatch.setattr(E, "_engine", fake_engine)
+    monkeypatch.setattr(E.EntryChart, "_read", fake_read)
+    c = E.EntryChart(datetime(2026, 11, 23, 5, 46, tzinfo=timezone.utc), PLACE)
+    asyncio.run(c._run(notify))
+    assert sent["srok_read"] == "ВСЯ РАЗВЁРТКА ⭐ 15.12" and c.srok == "СЖАТЫЙ"        # talk keeps the short one
+    assert c.snapshot()["srok_read"] == "ВСЯ РАЗВЁРТКА ⭐ 15.12"

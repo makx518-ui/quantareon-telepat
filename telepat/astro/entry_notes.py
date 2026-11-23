@@ -119,6 +119,7 @@ class EntryChart:
         self.lunar_day = None          # 23.11: the lunar day of the entry second (by the Moon's rises there)
         self.lunar_day_till = ""       # ISO UTC: the next moonrise - the next lunar day begins
         self.moon_phase = ""           # 23.11: the Moon's phase in words (the machine)
+        self.srok_read = ""            # 23.11 (owner): the whole perspective for Sonnet (each day's sense, transits)
         self._task: asyncio.Task | None = None
         self.key: tuple[str, str] = ("", "")   # (who, day) - the chart's name in the store
         self.board: list[str] = []             # every line for the board, in order (the reader writes them)
@@ -372,6 +373,7 @@ class EntryChart:
             self.hours = house_hours(data.get("polka", ""))      # 14.11 (owner): the day divided by houses
             self.lunar_day, self.lunar_day_till = data.get("lunnyy_den"), data.get("lunnyy_den_do") or ""
             self.moon_phase = data.get("faza") or ""
+            self.srok_read = data.get("srok_chtenie") or ""
             await notify(f"Карта входа посчитана: асцендент {self.asc}")
             self.state = "reading"
             await self._read(data.get("polka", ""), notify)
@@ -407,8 +409,10 @@ class EntryChart:
             "messages": [
                 {"role": "system", "content": _method_system()},
                 {"role": "user", "content": "ПОЛНАЯ ПОЛОЧКА МАШИНЫ:\n\n" + polka
-                 + ("\n\nПЕРСПЕКТИВА НА 30 ДНЕЙ ОТ ЕГО ВХОДА (машина):\n" + with_weekdays(self.srok, self.moment)
-                    if self.srok else "")
+                 + ("\n\nПЕРСПЕКТИВА НА 30 ДНЕЙ ОТ ЕГО ВХОДА (машина: вся развёртка — Луна и Солнце по домам корня, смысл "
+                    "каждого дня по асценденту дня, все транзиты к точкам корня с точным временем: ⭐ стержни, • рабочие, "
+                    "· фон; лунации, узловые дни, нерв срока, точка выхода):\n"
+                    + with_weekdays(self.srok_read or self.srok, self.moment) if (self.srok_read or self.srok) else "")
                  + ("\n\n" + self.lunar_block() if self.lunar_block() else "")
                  + ("\n\nСЕГОДНЯ И ЗАВТРА ПО ЧАСАМ (машина: все события дня по карте корня — точное время и смысл "
                     "градусов; Луна по домам корня):\n"
@@ -540,7 +544,7 @@ async def owner_view() -> list[dict]:
 
 _SNAP_FIELDS = ("state", "asc", "srok", "days", "notes", "started", "cost", "from_page", "done", "read_from",
                 "section_at", "last_news", "last_text", "chars", "finish", "tokens", "broken", "board", "hours",
-                "lunar_day", "lunar_day_till", "moon_phase")
+                "lunar_day", "lunar_day_till", "moon_phase", "srok_read")
 
 
 def _remote() -> bool:
@@ -548,7 +552,7 @@ def _remote() -> bool:
 
 
 # 23.11: the reading method changed (the site's day method, the lunar day) - charts read the old way are read anew
-_METHOD = "4"
+_METHOD = "5"
 
 
 def _snap_name(key: tuple[str, str]) -> str:
