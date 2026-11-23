@@ -179,9 +179,9 @@ def test_live_line_says_exactly_what_is_ready():
     assert "машина ещё считает" in c.live_line(owner=True)
     c.state, c.srok = "reading", "срок"
     assert "ни одного раздела ещё нет" in c.live_line() and "Полной картины у тебя нет" in c.live_line()
-    c.notes = "## КОСМОГРАММА\nx\n## КАРМИЧЕСКАЯ ОСЬ\ny"
+    c.notes = "## НАМЕРЕНИЕ\nx\n## КАРМИЧЕСКАЯ ОСЬ\ny"
     line = c.live_line(owner=True)
-    assert "готово 2 из 10" in line and "готовы: КОСМОГРАММА, КАРМИЧЕСКАЯ ОСЬ" in line and "ещё нет: ЛУНА — ЭМОЦИОНАЛЬНЫЙ ФОН" in line
+    assert "готово 2 из 10" in line and "готовы: НАМЕРЕНИЕ, КАРМИЧЕСКАЯ ОСЬ" in line and "ещё нет: ЯДРО ДНЯ И ЛУННЫЙ ДЕНЬ" in line
     assert "прошлых разговорах — устарело" in line and "Сонет" not in c.live_line()
     c.state = "ready"
     assert "только 2 из 10" in c.live_line()                         # ended early: said plainly
@@ -391,3 +391,43 @@ def test_sverka_never_breaks_the_notes(monkeypatch):
     _with_answer(monkeypatch, RuntimeError("engine down"))
     assert asyncio.run(_REAL_SVERKA(moment, PLACE, notes)) is None
     assert asyncio.run(_REAL_SVERKA(moment, PLACE, "  ")) is None
+
+
+def test_lunar_day_comes_from_the_machine_and_changes_at_moonrise(monkeypatch):
+    """23.11 (owner): «лунный день учитывать» - the avatar knows which lunar day goes and till when."""
+    async def fake_engine(moment, place):
+        return {"ok": True, "asc": "Телец 9", "srok": "", "dni": [], "polka": "ПОЛКА", "lunnyy_den": 14,
+                "lunnyy_den_do": "2026-11-23T10:37:54+00:00"}
+
+    sent = {}
+
+    async def fake_read(self, polka, notify):
+        sent["block"] = self.lunar_block()
+        self.notes = "## НАМЕРЕНИЕ\nx"
+
+    async def notify(t):
+        pass
+
+    monkeypatch.setattr(E, "_engine", fake_engine)
+    monkeypatch.setattr(E.EntryChart, "_read", fake_read)
+    c = E.EntryChart(datetime(2026, 11, 22, 12, 2, tzinfo=timezone.utc), PLACE)
+    asyncio.run(c._run(notify))
+    assert c.lunar_day == 14 and "14-й; идёт до восхода Луны пн 23.11 14:37, затем 15-й" in sent["block"]
+    before = c.lunar_line(datetime(2026, 11, 22, 12, 30, tzinfo=timezone.utc))
+    assert before == "ЛУННЫЙ ДЕНЬ: 14-й, до восхода Луны в 14:37 (пн), потом 15-й."
+    after = c.lunar_line(datetime(2026, 11, 23, 11, 0, tzinfo=timezone.utc))
+    assert after == "ЛУННЫЙ ДЕНЬ: 15-й (начался с восходом Луны в 14:37)."
+    assert "ЛУННЫЙ ДЕНЬ: 14-й" in c.live_line(owner=True) or "ЛУННЫЙ ДЕНЬ" in c.live_line(owner=True)
+    assert E.EntryChart(c.moment, PLACE).lunar_line() == ""                 # no machine number - no line
+    snap = c.snapshot()
+    assert snap["lunar_day"] == 14 and snap["lunar_day_till"].startswith("2026-11-23")
+
+
+def test_the_reading_prompt_follows_the_site_day_method():
+    """23.11: the notes prompt reads the chart the way the site's day horoscope does."""
+    from telepat.config.prompt_loader import load_prompt
+    text = load_prompt("astro_notes.md")
+    for head in E._SECTIONS:
+        assert "## " + head in text
+    assert "Дом здесь — ЧАС" in text and "ТОЛЬКО если эта пара стоит строкой" in text
+    assert "ПРОСТЫМИ СЛОВАМИ" in text and "вязкое место" in text      # the old image is named as what not to say
