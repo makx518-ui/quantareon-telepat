@@ -36,15 +36,15 @@ NOTES_MODEL = os.getenv("TELEPAT_ASTRO_NOTES_MODEL", "anthropic/claude-sonnet-5.
 # 14.11 (owner, after the probe of his own chart): medium - all six sections in ~40 s for ~$0.10, the same
 # substance as «high» (2 min, $0.23); a new name, so no old «high» setting can linger anywhere
 NOTES_EFFORT = os.getenv("TELEPAT_CHART_EFFORT", "medium")
-NOTES_MAX_TOKENS = int(os.getenv("TELEPAT_ASTRO_NOTES_MAX_TOKENS", "24000"))
+NOTES_MAX_TOKENS = int(os.getenv("TELEPAT_ASTRO_NOTES_MAX_TOKENS", "32000"))
 STALL_SECONDS = int(os.getenv("TELEPAT_ASTRO_NOTES_STALL_SECONDS", "180"))
 OPENROUTER = "https://openrouter.ai/api/v1/chat/completions"
 _METHOD_DIR = Path(__file__).resolve().parent / "method"
 # 23.11 (owner): «сквозной сценарий от зарождения асцендента - намерение, откуда кармика, развитие; Луна - главный
 # фон суточного; лунный день в той же обойме» - the notes go the way the site's day horoscope reads a chart
-_SECTIONS = ("НАМЕРЕНИЕ", "КАРМИЧЕСКАЯ ОСЬ", "ЛУНА И ЛУННЫЙ ДЕНЬ — ЭМОЦИОНАЛЬНЫЙ ФОН", "СОЛНЦЕ — КУДА НАПРАВЛЕН ДЕНЬ",
-             "СКВОЗНОЙ СЦЕНАРИЙ ДНЯ", "НЕРВ ДНЯ", "РАССКАЗ О ДНЕ", "СЦЕНАРИЙ НЕДЕЛИ И МЕСЯЦА",
-             "ПСИХОЛОГИЧЕСКИЙ ПОРТРЕТ И ПОДХОД", "ЕСЛИ РАЗГОВОР ПОЙДЁТ О")
+_SECTIONS = ("НАМЕРЕНИЕ — АСЦЕНДЕНТ", "КАРМИЧЕСКАЯ ОСЬ", "ЛУНА И ЛУННЫЙ ДЕНЬ — ЭМОЦИОНАЛЬНЫЙ ФОН",
+             "СОЛНЦЕ — ЯДРО ЛИЧНОСТИ", "ПЛАНЕТЫ", "СЦЕНАРИЙ ДНЯ", "ДОМА ПО ЧАСАМ", "РЕЗЮМЕ ДНЯ", "НЕРВ ДНЯ",
+             "РАССКАЗ О ДНЕ", "СЦЕНАРИЙ НЕДЕЛИ И МЕСЯЦА", "ПСИХОЛОГИЧЕСКИЙ ПОРТРЕТ И ПОДХОД", "ЕСЛИ РАЗГОВОР ПОЙДЁТ О")
 
 def _letters(heading: str) -> str:
     """A section heading reduced to its letters: «Луна – эмоциональный фон…» == «ЛУНА — ЭМОЦИОНАЛЬНЫЙ ФОН»."""
@@ -118,6 +118,7 @@ class EntryChart:
         self.hours: list[dict] = []    # the machine's houses by the hour: {n, from, to, next_day, theme}
         self.lunar_day = None          # 23.11: the lunar day of the entry second (by the Moon's rises there)
         self.lunar_day_till = ""       # ISO UTC: the next moonrise - the next lunar day begins
+        self.moon_phase = ""           # 23.11: the Moon's phase in words (the machine)
         self._task: asyncio.Task | None = None
         self.key: tuple[str, str] = ("", "")   # (who, day) - the chart's name in the store
         self.board: list[str] = []             # every line for the board, in order (the reader writes them)
@@ -169,11 +170,12 @@ class EntryChart:
             till = datetime.fromisoformat(self.lunar_day_till).astimezone(tz) if self.lunar_day_till else None
         except ValueError:
             till = None
+        phase = f" Фаза Луны: {self.moon_phase}." if self.moon_phase else ""
         if till and now >= till:
-            return f"ЛУННЫЙ ДЕНЬ: {n % 30 + 1}-й (начался с восходом Луны в {till.strftime('%H:%M')})."
+            return f"ЛУННЫЙ ДЕНЬ: {n % 30 + 1}-й (начался с восходом Луны в {till.strftime('%H:%M')})." + phase
         return (f"ЛУННЫЙ ДЕНЬ: {n}-й" + (f", до восхода Луны в {till.strftime('%H:%M')}"
                                           + ("" if till.date() == now.date() else f" ({_WD[till.weekday()]})")
-                                          + f", потом {n % 30 + 1}-й" if till else "") + ".")
+                                          + f", потом {n % 30 + 1}-й" if till else "") + "." + phase)
 
     def lunar_block(self) -> str:
         """The lunar day for Sonnet's reading (the machine's number, the next moonrise)."""
@@ -188,7 +190,7 @@ class EntryChart:
             till = None
         return (f"ЛУННЫЙ ДЕНЬ (машина, по восходам Луны в его месте): {n}-й"
                 + (f"; идёт до восхода Луны {_WD[till.weekday()]} {till.strftime('%d.%m %H:%M')}, затем {n % 30 + 1}-й"
-                   if till else "") + ".")
+                   if till else "") + "." + (f" ФАЗА ЛУНЫ (машина): {self.moon_phase}." if self.moon_phase else ""))
 
     def moon_now(self, now: datetime | None = None) -> str:
         """14.11 (owner): «по Луне он ориентируется по его настроению» - the Moon of this very minute: degree,
@@ -369,6 +371,7 @@ class EntryChart:
             self.asc, self.srok, self.days = data.get("asc", ""), data.get("srok", ""), data.get("dni") or []
             self.hours = house_hours(data.get("polka", ""))      # 14.11 (owner): the day divided by houses
             self.lunar_day, self.lunar_day_till = data.get("lunnyy_den"), data.get("lunnyy_den_do") or ""
+            self.moon_phase = data.get("faza") or ""
             await notify(f"Карта входа посчитана: асцендент {self.asc}")
             self.state = "reading"
             await self._read(data.get("polka", ""), notify)
@@ -536,7 +539,7 @@ async def owner_view() -> list[dict]:
 
 _SNAP_FIELDS = ("state", "asc", "srok", "days", "notes", "started", "cost", "from_page", "done", "read_from",
                 "section_at", "last_news", "last_text", "chars", "finish", "tokens", "broken", "board", "hours",
-                "lunar_day", "lunar_day_till")
+                "lunar_day", "lunar_day_till", "moon_phase")
 
 
 def _remote() -> bool:
@@ -544,7 +547,7 @@ def _remote() -> bool:
 
 
 # 23.11: the reading method changed (the site's day method, the lunar day) - charts read the old way are read anew
-_METHOD = "3"
+_METHOD = "4"
 
 
 def _snap_name(key: tuple[str, str]) -> str:
