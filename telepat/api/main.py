@@ -451,14 +451,10 @@ async def owner_test_chart(request: Request) -> dict:
         raise HTTPException(status_code=403, detail="owner_key_required")
     if not entry_notes.enabled():
         raise HTTPException(status_code=503, detail="entry_chart_off")
-    try:
-        lat, lon = float(body["lat"]), float(body["lon"])
-    except (KeyError, TypeError, ValueError):
-        raise HTTPException(status_code=422, detail="browser_place_required")
-    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
-        raise HTTPException(status_code=422, detail="browser_place_required")
-    place = {"city": str(body.get("city") or "")[:60] or None, "lat": lat, "lon": lon,
-             "tz": str(body.get("tz") or "")[:60] or "Europe/Samara"}
+    # 23.11 (owner): «на админ-странице закрепи Ижевск» - his test chart is always at home, VPN or not
+    from telepat.voice.session import OWNER_HOME
+    place = {"city": OWNER_HOME["city"], "lat": OWNER_HOME["lat"], "lon": OWNER_HOME["lon"], "tz": OWNER_HOME["tz"]}
+    lat, lon = place["lat"], place["lon"]
     chart = await entry_notes.owner_test_start(place)
     if chart is None:
         raise HTTPException(status_code=422, detail="browser_place_required")
