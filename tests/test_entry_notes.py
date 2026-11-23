@@ -460,3 +460,12 @@ def test_past_sky_events_are_marked():
             "22.11.2026 11:23 — Солнце входит в знак Стрельца\n22.11.2026 19:50 — Луна и Плутон: точный квадрат")
     out = mark_past(text, now).split("\n")
     assert out[1].endswith("(уже было)") and out[2].endswith("(уже в силе весь день)") and "(уже" not in out[3]
+
+
+def test_a_section_with_another_dash_is_not_missing():
+    """23.11 (owner's test): «ЛУНА – ЭМОЦИОНАЛЬНЫЙ ФОН» (en dash) counted as missing - the avatar lost the Moon."""
+    c = E.EntryChart(datetime(2026, 11, 23, 5, 46, tzinfo=timezone.utc), PLACE)
+    heads = [h.replace(" — ", " – ") for h in E._SECTIONS]
+    heads[-1] = "Если разговор пойдёт о..."
+    c.state, c.notes = "ready", "\n".join("## " + h + "\nx" for h in heads)
+    assert "Сонет прочитал все 10 разделов" in c.live_line(owner=True) and "нет —" not in c.live_line(owner=True)

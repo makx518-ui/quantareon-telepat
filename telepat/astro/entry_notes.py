@@ -46,6 +46,11 @@ _SECTIONS = ("НАМЕРЕНИЕ", "КАРМИЧЕСКАЯ ОСЬ", "ЯДРО Д
              "СКВОЗНОЙ СЦЕНАРИЙ ДНЯ", "НЕРВ ДНЯ", "РАССКАЗ О ДНЕ", "СЦЕНАРИЙ НЕДЕЛИ И МЕСЯЦА",
              "ПСИХОЛОГИЧЕСКИЙ ПОРТРЕТ И ПОДХОД", "ЕСЛИ РАЗГОВОР ПОЙДЁТ О")
 
+def _letters(heading: str) -> str:
+    """A section heading reduced to its letters: «Луна – эмоциональный фон…» == «ЛУНА — ЭМОЦИОНАЛЬНЫЙ ФОН»."""
+    return re.sub(r"[^А-ЯЁA-Z]", "", (heading or "").upper().replace("Ё", "Е"))
+
+
 # one visitor, one day -> one reading (the container keeps it while it lives; the engine caches the machine too)
 _CACHE: dict[tuple[str, str], "EntryChart"] = {}
 _CACHE_SECONDS = 26 * 3600
@@ -213,8 +218,13 @@ class EntryChart:
     def _live_state(self, owner: bool = False) -> str:
         """14.11 (owner's test): Qwen said «Сонет дочитал все шесть разделов» while 0 of 6 were written - a short
         line right before his words, saying plainly what the avatar has and what it does not."""
-        have = [h.strip().rstrip("…. ") for h in re.findall(r"^## (.+)$", self.notes or "", flags=re.M)]
-        missing = [x for x in _SECTIONS if x not in have]
+        # 23.11 (owner's test): Sonnet wrote «ЛУНА – ЭМОЦИОНАЛЬНЫЙ ФОН» (another dash) and the avatar said the Moon
+        # section was missing - a heading is matched by its letters only (dashes, dots, case, «…» do not count)
+        names = {_letters(x): x for x in _SECTIONS}
+        have = [names.get(_letters(h), h.strip().rstrip("…. "))
+                for h in re.findall(r"^## (.+)$", self.notes or "", flags=re.M)]
+        written = {_letters(h) for h in have}
+        missing = [x for x in _SECTIONS if _letters(x) not in written]
         n = len(_SECTIONS)
         who = "Сонет" if owner else "заметки"
         head = "СЕЙЧАС (верь только этой строке; что говорилось в прошлых разговорах — устарело): "
