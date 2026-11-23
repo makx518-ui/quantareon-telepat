@@ -410,7 +410,8 @@ class EntryChart:
                  + ("\n\nПЕРСПЕКТИВА НА 30 ДНЕЙ ОТ ЕГО ВХОДА (машина):\n" + with_weekdays(self.srok, self.moment)
                     if self.srok else "")
                  + ("\n\n" + self.lunar_block() if self.lunar_block() else "")
-                 + ("\n\nСЕГОДНЯ И ЗАВТРА ПО ЧАСАМ (машина: события Луны со временем и смыслом градусов):\n"
+                 + ("\n\nСЕГОДНЯ И ЗАВТРА ПО ЧАСАМ (машина: все события дня по карте корня — точное время и смысл "
+                    "градусов; Луна по домам корня):\n"
                     + "\n\n".join(_with_weekday_title(_moon_day(d.get("tekst", "")), d) for d in self.days[:2])
                     if self.days else "")
                  + "\n\n" + load_prompt("astro_notes.md")},
@@ -678,11 +679,13 @@ def _moon_next(days: list[dict], now: datetime, limit: int = 2) -> str:
 
 
 def _moon_day(text: str) -> str:
-    """A machine day for Sonnet's Moon section: the Moon's house and its events with time and degree meanings."""
+    """A machine day for Sonnet: the Moon's house and EVERY timed event of the day with its degree meanings.
+    23.11 (owner's critique): only lines with the word «Луна» were kept - «в 13:31 Меркурий встаёт в оппозицию к Луне»
+    (the case «Луне») and «в 23:09 Венера к узлам» never reached Sonnet; now nothing timed is dropped."""
     keep = []
     for line in (text or "").splitlines():
         s = line.strip()
-        if s.startswith(("ДЕНЬ ", "Луна:", "⟦", "ФАКТ МАШИНЫ", "◆ СМЫСЛ ПО ГРАДУСАМ")) and ("Луна" in s or s.startswith("ДЕНЬ ")):
+        if s.startswith(("ДЕНЬ ", "Луна:", "⟦", "ФАКТ МАШИНЫ", "◆ СМЫСЛ ПО ГРАДУСАМ", "▸ СМЫСЛ ДНЯ", "•", "·", "◉")):
             keep.append(s if len(s) <= 900 else s[:900].rsplit(" ", 1)[0] + "…")
     return "\n".join(keep)
 
