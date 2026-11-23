@@ -34,10 +34,6 @@ PCM_SAMPLE_RATE = 24000
 # connection hung) - the avatar stood silent. The first piece of voice is waited this long, then asked again
 # on a fresh connection.
 TTS_FIRST_CHUNK_SECONDS = float(os.getenv("TELEPAT_TTS_FIRST_CHUNK_SECONDS", "2.5"))
-TTS_ATTEMPTS = max(1, int(os.getenv("TELEPAT_TTS_ATTEMPTS", "3")))
-# 23.11: after the last try starts, its own window is this many times longer (all tries keep running together):
-# 2.5 + 2.5 + 10 = 15 s in all - like the old avatar, a slow Yandex is waited for, not given up on
-TTS_LAST_WAIT_FACTOR = float(os.getenv("TELEPAT_TTS_LAST_WAIT_FACTOR", "4"))
 PCM_IN_BYTES_PER_SECOND = 16000 * 2     # his voice from the browser: 16 kHz, 16 bit, mono
 MIC_KEEP_SECONDS = 12
 # 14.11 (owner): the end of a paid consultation - a gentle minute's warning and a goodbye
@@ -1687,103 +1683,14 @@ class VoiceSession:
             await self._send_turn_error("response", type(exc).__name__, turn_id)
 
     async def _voice_of(self, phrase: str, language: str, out: asyncio.Queue, turn_id: int) -> None:
-        """22.11 (owner's log): the voice of one phrase from Yandex. 23.11 (owner's test: three «сдаюсь» in a row) -
-        a slow request is no longer dropped: if no voice comes in TTS_FIRST_CHUNK_SECONDS, the next request goes
-        on a fresh connection BESIDE it, and the voice that comes first wins (a hung one is beaten by the fresh
-        one, a slow one still counts). The losers are closed at once. The board is told each time."""
-        window = TTS_FIRST_CHUNK_SECONDS
-        deadline = window * (TTS_ATTEMPTS - 1) + window * TTS_LAST_WAIT_FACTOR
-        began = monotonic()
-        tries: dict[asyncio.Task, tuple] = {}            # task -> (attempt, source, own client or None)
-        attempt = 0
-        said_slow = 0
-        last_error: BaseException | None = None
-
-        def start() -> None:
-            nonlocal attempt
-            attempt += 1
-            if attempt == 1:
-                if self._http is None:
-                    self._http = httpx.AsyncClient(timeout=45.0)
-                client, own = self._http, None
-            else:
-                client = own = httpx.AsyncClient(timeout=45.0)      # a fresh connection for this try
-            source = yandex_tts.stream_lpcm(phrase, language=language, sample_rate_hertz=PCM_SAMPLE_RATE,
-                                            client=client)
-            tries[asyncio.ensure_future(source.__anext__())] = (attempt, source, own)
-
-        async def drop(task: asyncio.Task) -> None:
-            n, source, own = tries.pop(task)
-            task.cancel()
-            try:
-                await task                    # the generator must stop before it can be closed
-            except BaseException:
-                pass
-            await _close_quietly(source)
-            if own is not None:
-                asyncio.create_task(_close_later(own, delay=0.0))
-            elif self._http is not None and n == 1:          # the shared connection hung: a new one for later
-                old, self._http = self._http, httpx.AsyncClient(timeout=45.0)
-                asyncio.create_task(_close_later(old))
-
-        start()
-        winner = None
-        try:
-            while tries and winner is None:
-                now = monotonic() - began
-                next_start = window * attempt if attempt < TTS_ATTEMPTS else deadline
-                done, _ = await asyncio.wait(list(tries), timeout=max(0.0, next_start - now),
-                                             return_when=asyncio.FIRST_COMPLETED)
-                for task in done:
-                    n, source, own = tries[task]
-                    exc = task.exception() if not task.cancelled() else asyncio.CancelledError()
-                    if exc is None:
-                        winner = (task, n, source, own)
-                        break
-                    tries.pop(task)
-                    await _close_quietly(source)
-                    if own is not None:
-                        asyncio.create_task(_close_later(own, delay=0.0))
-                    if isinstance(exc, StopAsyncIteration):
-                        for other in list(tries):
-                            await drop(other)
-                        return
-                    last_error = exc
-                    self._trace(f"tts #{turn_id} attempt {n} failed ({type(exc).__name__})", phrase)
-                    await self._send_quiet({"type": "tts", "state": "error", "attempt": n, "of": TTS_ATTEMPTS,
-                                            "ms": round((monotonic() - began) * 1000), "turn_id": turn_id})
-                if winner is not None:
-                    break
-                if turn_id != self._active_turn_id:
-                    raise RuntimeError("the turn is over")
-                if not done:                                  # this window passed in silence
-                    said_slow += 1
-                    self._trace(f"tts #{turn_id} attempt {said_slow} silent {window:.1f} s", phrase)
-                    await self._send_quiet({"type": "tts", "state": "slow", "attempt": said_slow,
-                                            "of": TTS_ATTEMPTS, "ms": round((monotonic() - began) * 1000),
-                                            "turn_id": turn_id})
-                    if attempt >= TTS_ATTEMPTS:
-                        break
-                    start()
-                elif not tries and attempt < TTS_ATTEMPTS:    # every try so far failed outright
-                    start()
-            if winner is None:
-                raise RuntimeError("Yandex voice did not come") from last_error
-        finally:
-            for task in [t for t in list(tries) if winner is None or t is not winner[0]]:
-                await drop(task)
-        task, n, source, own = winner
-        tries.pop(task, None)
-        if said_slow or n > 1:
-            await self._send_quiet({"type": "tts", "state": "back", "attempt": n, "turn_id": turn_id,
-                                    "ms": round((monotonic() - began) * 1000)})
-        try:
-            await out.put(task.result())
-            async for chunk in source:
-                await out.put(chunk)
-        finally:
-            if own is not None:
-                asyncio.create_task(_close_later(own, delay=0.0))
+        """The voice of one phrase from Yandex. 23.11 (owner: «верни, как было раньше») - as in the avatar before
+        22.11: one request on the kept-open connection, waited for as long as it takes (no dropping, no asking
+        again)."""
+        if self._http is None:
+            self._http = httpx.AsyncClient(timeout=45.0)
+        async for chunk in yandex_tts.stream_lpcm(phrase, language=language, sample_rate_hertz=PCM_SAMPLE_RATE,
+                                                  client=self._http):
+            await out.put(chunk)
 
     async def _send_turn_error(self, stage: str, message: str, turn_id: int) -> None:
         self._audio_playback_active = False

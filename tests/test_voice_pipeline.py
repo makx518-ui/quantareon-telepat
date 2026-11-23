@@ -923,83 +923,18 @@ def test_yandex_lpcm_requests_16khz_raw_audio(monkeypatch) -> None:
     }
 
 
-def _fake_yandex_stream(monkeypatch, hang_times: int):
-    """Yandex gives no voice for the first `hang_times` requests, then answers."""
+def test_voice_waits_for_a_slow_yandex_as_the_old_avatar(monkeypatch) -> None:
+    """23.11 (owner: «верни, как было раньше»): a slow Yandex voice is waited for, on the kept-open connection."""
     import telepat.voice.session as voice_session
 
     calls = []
 
     async def stream(phrase, *, language, sample_rate_hertz, client):
         calls.append(client)
-        if len(calls) <= hang_times:
-            await asyncio.Event().wait()
+        await asyncio.sleep(0.1)
         yield b"\x01\x00" * 4
         yield b"\x02\x00" * 4
 
-    monkeypatch.setattr(voice_session, "TTS_FIRST_CHUNK_SECONDS", 0.05)
-    monkeypatch.setattr(voice_session.yandex_tts, "stream_lpcm", stream)
-    return calls
-
-
-def test_voice_is_asked_again_on_a_fresh_connection_when_yandex_hangs(monkeypatch) -> None:
-    """22.11 (owner's log): first phrase ready, Yandex silent 24 s - now it is asked again at once."""
-    calls = _fake_yandex_stream(monkeypatch, hang_times=1)
-    websocket = _FakeVoiceWebSocket()
-    session = VoiceSession(websocket, user_id="u", session_id="s", language="ru")
-    session._active_turn_id = 4
-
-    async def run():
-        out = asyncio.Queue()
-        await session._voice_of("Привет.", "ru", out, 4)
-        got = []
-        while not out.empty():
-            got.append(out.get_nowait())
-        await session._http.aclose()
-        return got
-
-    got = asyncio.run(run())
-
-    assert got == [b"\x01\x00" * 4, b"\x02\x00" * 4]
-    assert len(calls) == 2 and calls[0] is not calls[1]          # the second try on a new connection
-    kinds = [(m["type"], m["state"], m["attempt"]) for m in websocket.messages if m.get("type") == "tts"]
-    assert kinds == [("tts", "slow", 1), ("tts", "back", 2)]
-
-
-def test_voice_gives_up_after_all_attempts(monkeypatch) -> None:
-    calls = _fake_yandex_stream(monkeypatch, hang_times=99)
-    websocket = _FakeVoiceWebSocket()
-    session = VoiceSession(websocket, user_id="u", session_id="s", language="ru")
-    session._active_turn_id = 4
-
-    async def run():
-        try:
-            await session._voice_of("Привет.", "ru", asyncio.Queue(), 4)
-        finally:
-            await session._http.aclose()
-
-    with pytest.raises(RuntimeError):
-        asyncio.run(run())
-    assert len(calls) == 3
-    assert [m["attempt"] for m in websocket.messages if m.get("type") == "tts"] == [1, 2, 3]
-
-
-def test_a_slow_first_voice_still_wins_beside_the_second_try(monkeypatch) -> None:
-    """23.11 (owner's test: three «сдаюсь» in a row): a slow Yandex answer is no longer dropped at the window -
-    the second try runs beside it, and whichever voice comes first is taken."""
-    import telepat.voice.session as voice_session
-
-    calls = []
-
-    async def stream(phrase, *, language, sample_rate_hertz, client):
-        calls.append(client)
-        if len(calls) == 1:
-            await asyncio.sleep(0.3)           # slower than the window, but it comes before the third try
-            yield b"\x05\x00" * 4
-            return
-        await asyncio.Event().wait()           # the second try hangs
-        yield b"\x09\x00" * 4
-
-    monkeypatch.setattr(voice_session, "TTS_FIRST_CHUNK_SECONDS", 0.2)
     monkeypatch.setattr(voice_session.yandex_tts, "stream_lpcm", stream)
     websocket = _FakeVoiceWebSocket()
     session = VoiceSession(websocket, user_id="u", session_id="s", language="ru")
@@ -1014,7 +949,5 @@ def test_a_slow_first_voice_still_wins_beside_the_second_try(monkeypatch) -> Non
         await session._http.aclose()
         return got
 
-    assert asyncio.run(run()) == [b"\x05\x00" * 4]
-    assert len(calls) == 2
-    kinds = [(m["state"], m["attempt"]) for m in websocket.messages if m.get("type") == "tts"]
-    assert kinds == [("slow", 1), ("back", 1)]
+    assert asyncio.run(run()) == [b"\x01\x00" * 4, b"\x02\x00" * 4]
+    assert len(calls) == 1 and not [m for m in websocket.messages if m.get("type") == "tts"]
