@@ -432,6 +432,7 @@ def test_the_reading_prompt_follows_the_site_day_method():
     assert "Дом здесь — ЧАС" in text and "ТОЛЬКО если эта пара стоит строкой" in text
     assert "ПРОСТЫМИ СЛОВАМИ" in text and "вязкое место" in text      # the old image is named as what not to say
     assert "ВСЕ ДВЕНАДЦАТЬ ДОМОВ ПО ЧАСАМ" in text and "ни одного не пропуская" in text   # 23.11 (owner)
+    assert "СВЯЗИ НАМЕРЕНИЯ СО ВСЕЙ КАРТОЙ" in text and "ближайшая связь" in text      # 23.11 (owner): ASC links
 
 
 def _sky_today_messages(notes: str):
