@@ -439,6 +439,33 @@ async def avatar_chart_view(request: Request) -> dict:
     return {"karty": await entry_notes.owner_view()}
 
 
+@app.post("/owner/test-chart")
+async def owner_test_chart(request: Request) -> dict:
+    """23.11 (owner): «Тест» on his panel - the entry chart of this second at the browser's place (no payment)."""
+    from telepat.astro import entry_notes
+    from telepat.core import avatar_brain
+    if not rate_limiter.allow("owner_test_chart", _ip(request), limit=10):
+        raise HTTPException(status_code=429, detail="rate_limited", headers={"Retry-After": "60"})
+    body = await _json(request)
+    if not await avatar_brain.owner_check(str(body.get("key") or ""), _ip(request)):
+        raise HTTPException(status_code=403, detail="owner_key_required")
+    if not entry_notes.enabled():
+        raise HTTPException(status_code=503, detail="entry_chart_off")
+    try:
+        lat, lon = float(body["lat"]), float(body["lon"])
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(status_code=422, detail="browser_place_required")
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        raise HTTPException(status_code=422, detail="browser_place_required")
+    place = {"city": str(body.get("city") or "")[:60] or None, "lat": lat, "lon": lon,
+             "tz": str(body.get("tz") or "")[:60] or "Europe/Samara"}
+    chart = await entry_notes.owner_test_start(place)
+    if chart is None:
+        raise HTTPException(status_code=422, detail="browser_place_required")
+    return {"ok": True, "moment": chart.moment.isoformat(), "lat": lat, "lon": lon, "city": place["city"],
+            "state": chart.state}
+
+
 @app.get("/zapis/vkl")
 async def zapis_is_on() -> dict:
     return {"on": await zapis.is_on()}

@@ -552,3 +552,26 @@ def test_a_chart_for_another_place_is_never_taken_again():
     fra = E.chart_for("vlad", {"city": "Ижевск", "lat": 50.11, "lon": 8.68, "tz": "Europe/Samara"}, iso)
     assert izh is not fra and izh.key != fra.key and "56.85,53.20" in izh.key[1]
     assert E.chart_for("vlad", {"city": "Ижевск", "lat": 56.85, "lon": 53.2, "tz": "Europe/Samara"}, iso) is izh
+
+
+def test_owner_test_chart_is_made_at_the_press_and_found_by_his_page(monkeypatch):
+    """23.11 (owner): «Тест» - the chart of the second he pressed, at the browser's place; his page finds it."""
+    import asyncio
+    from datetime import datetime, timezone
+    from telepat.astro import entry_notes as E
+    from telepat.core import avatar_brain
+    E._CACHE.clear()
+    monkeypatch.setattr(avatar_brain, "_store", lambda: None)
+    started = []
+    monkeypatch.setattr(E.EntryChart, "start", lambda self, notify: started.append(self))
+    place = {"city": "Ижевск", "lat": 56.85, "lon": 53.2, "tz": "Europe/Samara"}
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+
+    async def run():
+        made = await E.owner_test_start(place, now=now)
+        found = await E.owner_test_chart()
+        return made, found
+
+    made, found = asyncio.run(run())
+    assert made is found and made.moment == now and started == [made]
+    assert made.key[0] == E.OWNER_TEST and "56.85,53.20" in made.key[1]

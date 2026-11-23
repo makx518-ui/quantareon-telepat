@@ -781,6 +781,56 @@ def chart_for(user_id: str | None, place: dict | None, entry_iso: str | None) ->
     return chart
 
 
+# ── 23.11 (owner): «Тест» on his panel - the chart is made the second he presses it, at the browser's place
+OWNER_TEST = "owner-test"
+_TEST_POINTER = "karta:owner-test:pointer"
+
+
+async def _store_get(name: str):
+    from telepat.core import avatar_brain
+    store = avatar_brain._store()
+    try:
+        return await store.get.aio(name) if store is not None else avatar_brain._memory.get(name)
+    except Exception:
+        return None
+
+
+async def _store_put(name: str, value) -> None:
+    from telepat.core import avatar_brain
+    store = avatar_brain._store()
+    if store is not None:
+        await store.put.aio(name, value)
+    else:
+        avatar_brain._memory[name] = value
+
+
+async def owner_test_start(place: dict, now: datetime | None = None) -> EntryChart | None:
+    """His press of «Тест»: the chart of this very second at the browser's place; the reading starts at once."""
+    moment = (now or datetime.now(timezone.utc)).replace(microsecond=0)
+    chart = chart_for(OWNER_TEST, place, moment.isoformat())
+    if chart is None:
+        return None
+    chart.from_page = True
+    await _store_put(_TEST_POINTER, {"iso": moment.isoformat(), "place": place})
+    if chart.state == "new":
+        async def quiet(_text: str) -> None:
+            return None
+        chart.start(quiet)
+    return chart
+
+
+async def owner_test_chart() -> EntryChart | None:
+    """The chart of his last «Тест» (it lives 25 hours, like any entry chart), or None."""
+    pointer = await _store_get(_TEST_POINTER)
+    if not isinstance(pointer, dict) or not pointer.get("iso") or not isinstance(pointer.get("place"), dict):
+        return None
+    moment = entry_moment(pointer["iso"])
+    if moment.isoformat() != datetime.fromisoformat(pointer["iso"]).astimezone(timezone.utc).replace(
+            microsecond=0).isoformat():
+        return None                                  # older than a day: a new «Тест» is needed
+    return chart_for(OWNER_TEST, pointer["place"], pointer["iso"])
+
+
 # ── the days he asks about
 _MONTHS = {"январ": 1, "феврал": 2, "март": 3, "апрел": 4, "ма": 5, "июн": 6, "июл": 7, "август": 8,
            "сентябр": 9, "октябр": 10, "ноябр": 11, "декабр": 12}

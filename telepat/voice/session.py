@@ -660,7 +660,12 @@ class VoiceSession:
                 async def know_weather() -> None:
                     self._weather_here = await world.here_now(self._here())
                 self._weather_task = asyncio.create_task(know_weather())
-            self._start_entry_chart(paid=self.talk_until is not None)
+            # 23.11 (owner): on his page the chart is only the one his «Тест» made (no chart without a press)
+            test = None
+            if self.owner:
+                from telepat.astro import entry_notes as _en
+                test = await _en.owner_test_chart()
+            self._start_entry_chart(paid=self.talk_until is not None, preset=test)
             if self.talk_until is not None and self._talk_timer is None:
                 self._talk_timer = asyncio.create_task(self._watch_the_clock())
             await self._say_fixed(text, self._turn_language())
@@ -1014,7 +1019,7 @@ class VoiceSession:
 
         return self.stt.detected_language or "ru"
 
-    def _start_entry_chart(self, *, paid: bool = False) -> None:
+    def _start_entry_chart(self, *, paid: bool = False, preset=None) -> None:
         """13.11 (owner): the machine counts the chart of his entry second and Sonnet (high) reads it in the
         background; the board shows each step. One visitor, one day - one reading.
         Who gets it: the owner's page at the greeting (tests); a visitor ONLY after the server confirmed the
@@ -1031,14 +1036,23 @@ class VoiceSession:
             return
         if not entry_notes.allowed(owner=self.owner, paid=paid):
             return
-        where = dict(self._here() or {})
+        if self.owner:
+            # 23.11 (owner): «карта только по кнопке Тест» - his page never counts a chart by itself
+            if preset is None:
+                board("нет — нажми «Тест» на панели: карта посчитается на секунду нажатия, по месту от браузера")
+                return
+            self._entry = preset
+            where = None
+        else:
+            where = dict(self._here() or {})
         # 23.11 (owner, VPN test: the wheel said Ижевск, the chart was read for Frankfurt): the place is the
         # wheel's - the browser's exact place, the one the owner sees. The point saved with the day card is taken
         # only when the wheel gave no coordinates.
-        if self.entry_at and (where.get("lat") is None or where.get("lon") is None):
-            where["lat"], where["lon"] = self.entry_at
-            where.setdefault("tz", "Europe/Samara")
-        self._entry = entry_notes.chart_for(self.user_id, where or None, self.entry_iso)
+        if where is not None:
+            if self.entry_at and (where.get("lat") is None or where.get("lon") is None):
+                where["lat"], where["lon"] = self.entry_at
+                where.setdefault("tz", "Europe/Samara")
+            self._entry = entry_notes.chart_for(self.user_id, where or None, self.entry_iso)
         if self._entry is None:
             board("нет — не известно, где ты (колесо на сайте не дало города и координат)")
             return
