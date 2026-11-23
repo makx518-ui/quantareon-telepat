@@ -166,11 +166,9 @@ _DAY_BY_METHOD = (
     "РАССКАЗ О ДНЕ, сверенный со строкой «СЕЙЧАС». Порядок: с каким намерением он пришёл и в чём смысл дня → откуда "
     "это растёт и куда ведёт → что на душе сейчас (эмоциональный фон этой минуты), какой лунный день и фаза (из строки "
     "«СЕЙЧАС») и как фон сменится к вечеру → какой он сегодня сам → какое окно дня идёт сейчас и чем день выйдет, на "
-    "что опереться. Общее небо "
-    "из данных выше — только фон, одно-два главных события, которые идут сейчас или впереди (смена знака, разворот "
-    "планеты, новолуние или полнолуние, затмение; «(уже в силе весь день)» — тоже можно); помеченное «(уже было)» не "
-    "называй вовсе. Время события — только из его строки. Всего пять-восемь коротких фраз, около сорока секунд, "
-    "простыми словами, без градусов и номеров домов; подробнее — если попросит. Свои прошлые ответы не повторяй.")
+    "что опереться. 23.11 (Влад): только смыслом, простыми словами — без планет, знаков, аспектов, градусов и "
+    "номеров домов, если он сам о них не спросил. Время события — только из его строки. Всего пять-восемь коротких "
+    "фраз, около сорока секунд; подробнее — если попросит. Свои прошлые ответы не повторяй.")
 
 
 def _span_days(ready) -> int:
@@ -439,7 +437,10 @@ def build_chat_messages(context: ContextPacket) -> list[dict[str, str]]:
         # exact weather / time / rates (world.py) and the sky; a hidden mark starts it in the background
         if style.get("brain") in ("sonnet", "qwen", "gpt"):
             messages.append({"role": "system", "content": world_note(style)})
-            messages.append({"role": "system", "content": sky_note(bool(style.get("owner")))})
+            # 23.11 (owner): with his chart the avatar works as a psychologist from the reader's notes - the day's
+            # common sky (Kerykeion) is not given to him: it filled the answers with planets that are not his chart
+            if not style.get("astro_notes"):
+                messages.append({"role": "system", "content": sky_note(bool(style.get("owner")))})
         known = style.get("known") if isinstance(style.get("known"), list) else []
         if known:
             from telepat.llm.world import LABELS
@@ -494,6 +495,11 @@ def build_chat_messages(context: ContextPacket) -> list[dict[str, str]]:
                     "и предложи уточнить.")})
         if style.get("astro_days"):            # 13.11: the machine's days he is asking about (entry chart)
             messages.append({"role": "system", "content": str(style["astro_days"])})
+        # 23.11 (owner): asked about his day with the chart at hand - the through scenario from the notes
+        if "РАССКАЗ О ДНЕ" in str(style.get("astro_notes") or ""):
+            from telepat.llm.world import _SKY_WORDS
+            if _SKY_WORDS.search((context.current_message or "").lower()):
+                messages.append({"role": "system", "content": _DAY_BY_METHOD.strip()})
         if style.get("astro_now"):             # 14.11: where the entry chart is right now - close to his words
             messages.append({"role": "system", "content": str(style["astro_now"])})
         if style.get("itog"):                  # 14.11 (owner): the last minute - his own summary, no goodbye

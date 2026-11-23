@@ -1442,6 +1442,11 @@ class VoiceSession:
                 now_kinds = set()
                 if not proactive:
                     ready = self._prefetch(transcript)
+                    if self._entry is not None:
+                        # 23.11 (owner): with his chart the common sky is not fetched - the avatar answers from the
+                        # reader's notes (the day question gets the through scenario in the prompt)
+                        ready = [(k, q, t) for k, q, t in ready if k != "sky"]
+                        self._sky_follow = (0, "")
                     # 13.11 (owner): «чтобы чётко озвучивал всю информацию, беря из блока» - while the talk is
                     # about the sky, the day's block stays at hand for the follow-up questions (3 turns)
                     kinds = {k for k, _, _ in ready}
