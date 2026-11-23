@@ -35,7 +35,8 @@ ENGINE_URL = os.getenv("TELEPAT_ENGINE_URL", "https://voice.quantareon.com").rst
 NOTES_MODEL = os.getenv("TELEPAT_ASTRO_NOTES_MODEL", "anthropic/claude-sonnet-5.5")
 # 14.11 (owner, after the probe of his own chart): medium - all six sections in ~40 s for ~$0.10, the same
 # substance as «high» (2 min, $0.23); a new name, so no old «high» setting can linger anywhere
-NOTES_EFFORT = os.getenv("TELEPAT_CHART_EFFORT", "medium")
+# 23.11 (owner): «ставь high» - the reading by his full scenario (12 sections, the whole 30 days) gets high
+NOTES_EFFORT = os.getenv("TELEPAT_CHART_EFFORT", "high")
 NOTES_MAX_TOKENS = int(os.getenv("TELEPAT_ASTRO_NOTES_MAX_TOKENS", "32000"))
 STALL_SECONDS = int(os.getenv("TELEPAT_ASTRO_NOTES_STALL_SECONDS", "180"))
 OPENROUTER = "https://openrouter.ai/api/v1/chat/completions"
