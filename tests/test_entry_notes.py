@@ -449,7 +449,8 @@ def test_his_day_is_told_by_the_method_when_the_notes_have_the_story():
     """23.11 (owner): asked about his day, the avatar tells the through-line of his chart, the sky only as background."""
     with_story = _sky_today_messages("## НАМЕРЕНИЕ\nx\n## РАССКАЗ О ДНЕ\nготовый рассказ")
     assert "Отвечай по методике, из своих заметок" in with_story and "РАССКАЗ О ДНЕ" in with_story
-    assert "лунный день" in with_story and "«(уже было)» не" in with_story
+    # 23.11 (owner): meaning only - no planets, signs or aspects unless he asks
+    assert "лунный день" in with_story and "без планет, знаков, аспектов" in with_story
     without = _sky_today_messages("## НАМЕРЕНИЕ\nx")
     assert "Отвечай по методике" not in without and "Три-четыре главных вещи" in without
 
@@ -594,3 +595,15 @@ def test_owner_test_chart_off_by_the_second_press(monkeypatch):
 
     on, off = asyncio.run(run())
     assert on is not None and off is None
+
+
+def test_with_his_chart_the_common_sky_is_not_given_and_the_day_goes_by_the_scenario():
+    """23.11 (owner): «аватар пользуется только трактовкой читателя» - no Kerykeion sky with the chart."""
+    def msgs(notes):
+        ctx = ContextPacket(session_id="s", user_id="u", language="ru", current_message="Что у меня сегодня по небу?",
+                            intent="casual_conversation",
+                            response_style={"spoken": True, "brain": "sonnet", "owner": True, "astro_notes": notes})
+        return "\n".join(str(m["content"]) for m in build_chat_messages(ctx))
+    with_chart = msgs("## 1. НАМЕРЕНИЕ\nx\n## 9. РАССКАЗ О ДНЕ\ny")
+    assert "движок Керикион (Kerykeion)" not in with_chart and "Отвечай по методике" in with_chart
+    assert "движок Керикион (Kerykeion)" in msgs("")
