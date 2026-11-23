@@ -951,3 +951,12 @@ def test_voice_waits_for_a_slow_yandex_as_the_old_avatar(monkeypatch) -> None:
 
     assert asyncio.run(run()) == [b"\x01\x00" * 4, b"\x02\x00" * 4]
     assert len(calls) == 1 and not [m for m in websocket.messages if m.get("type") == "tts"]
+
+
+def test_a_bare_call_and_skazhi_stop_the_avatar() -> None:
+    """23.11 (owner's test): «Скажи,», «Брат,», «брат, подожди» over the avatar stop him; «Верно, брат» is a nod."""
+    from telepat.voice.speech_text import STOP_WORDS, is_backchannel, is_stop_only, speech_words
+    assert is_stop_only("Брат,") and is_stop_only("брат, подожди.") and is_stop_only("Скажи,")
+    assert any(w in STOP_WORDS for w in speech_words("Скажи, брат, что у меня вечером?"))
+    assert not is_stop_only("Скажи, что у меня вечером?")
+    assert is_backchannel("Верно, брат") and not is_stop_only("Верно, брат")
