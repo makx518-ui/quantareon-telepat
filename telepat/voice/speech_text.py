@@ -151,10 +151,12 @@ STOP_WORDS = {
     "остановись", "перестань",
     # 09.11 (owner): «Подожди, брат, послушай» - he takes the floor
     "слушай", "слушайте", "послушай", "послушайте", "минуточку", "смотри", "смотрите", "посмотри",
+    # 23.11 (owner's test: «Скажи, брат…» did not stop him) - the start of his own question
+    "скажи", "скажите",
 }
 # words that may go with a stop word and still mean only «stop» («нет, стоп», «так, подожди»)
 _STOP_COMPANY = {"нет", "ну", "так", "пожалуйста", "одну", "давай", "ой", "все", "минуту", "брат",
-                 "дружище", "ка", "меня", "ты"}
+                 "дружище", "ка", "меня", "ты", "братан", "братишка", "друг", "влад"}
 
 
 def speech_words(text: str) -> list[str]:
@@ -187,8 +189,11 @@ def wants_the_rest(text: str) -> bool:
 
 
 def is_stop_only(text: str) -> bool:
-    """Only «stop» - «Стоп.», «Подожди.», «Нет, погоди.», «Хватит, хватит»."""
+    """Only «stop» - «Стоп.», «Подожди.», «Нет, погоди.», «Хватит, хватит»; 23.11 (owner's test) - and a bare
+    call «Брат,» over the avatar."""
     words = speech_words(text)
+    if words and all(w in ADDRESS for w in words):
+        return True
     return (any(w in STOP_WORDS for w in words)
             and all(w in STOP_WORDS or w in BACKCHANNEL or w in _STOP_COMPANY for w in words))
 

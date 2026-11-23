@@ -944,6 +944,17 @@ class VoiceSession:
             except Exception:
                 pass
 
+    async def _stop_voice_now(self) -> None:
+        """23.11: a stop word over the avatar - stop the answer here and the face in the browser, always."""
+        active = (self._response_task is not None and not self._response_task.done()) or self._audio_playback_active
+        await self._interrupt()
+        if not active:
+            self._playback_until = 0.0
+            try:
+                await self.websocket.send_json({"type": "barge_in", "turn_id": self._active_turn_id})
+            except Exception:
+                pass
+
     def _remember_interruption(self) -> None:
         """He spoke over the live avatar: keep where it stopped (only what was really heard)."""
         turn = self._spoken_turn
@@ -1253,8 +1264,11 @@ class VoiceSession:
                 self._trace("nod (he goes on)", transcript)
                 await self._send_quiet({"type": "nod", "text": transcript, "turn_id": turn_id})
                 continue
-            if (preparing or playing_now) and any(w in STOP_WORDS for w in speech_words(transcript)):
-                await self._interrupt()
+            # 23.11 (owner's test): «брат, подожди» came after his voice ended while the avatar still spoke
+            # (the voice had all been sent, so «playing» was already off) - his voice is stopped whenever
+            # the words came during it, and the browser is told even if nothing is left to cancel here
+            if over_him and (is_stop_only(transcript) or any(w in STOP_WORDS for w in speech_words(transcript))):
+                await self._stop_voice_now()
             # he goes on while the answer is still being prepared (nothing voiced yet): that answer was
             # for half a thought - drop it now, the whole thought is answered after the pause
             early_glue = False
