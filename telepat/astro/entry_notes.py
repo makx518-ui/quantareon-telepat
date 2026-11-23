@@ -819,6 +819,11 @@ async def owner_test_start(place: dict, now: datetime | None = None) -> EntryCha
     return chart
 
 
+async def owner_test_off() -> None:
+    """23.11 (owner): «Тест» pressed again - red: his page has no test chart until the next press."""
+    await _store_put(_TEST_POINTER, None)
+
+
 async def owner_test_chart() -> EntryChart | None:
     """The chart of his last «Тест» (it lives 25 hours, like any entry chart), or None."""
     pointer = await _store_get(_TEST_POINTER)

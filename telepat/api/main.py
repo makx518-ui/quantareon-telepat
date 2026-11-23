@@ -449,6 +449,9 @@ async def owner_test_chart(request: Request) -> dict:
     body = await _json(request)
     if not await avatar_brain.owner_check(str(body.get("key") or ""), _ip(request)):
         raise HTTPException(status_code=403, detail="owner_key_required")
+    if body.get("off"):                       # 23.11 (owner): pressed again - off (red)
+        await entry_notes.owner_test_off()
+        return {"ok": True, "off": True}
     if not entry_notes.enabled():
         raise HTTPException(status_code=503, detail="entry_chart_off")
     # 23.11 (owner): «на админ-странице закрепи Ижевск» - his test chart is always at home, VPN or not

@@ -575,3 +575,22 @@ def test_owner_test_chart_is_made_at_the_press_and_found_by_his_page(monkeypatch
     made, found = asyncio.run(run())
     assert made is found and made.moment == now and started == [made]
     assert made.key[0] == E.OWNER_TEST and "56.85,53.20" in made.key[1]
+
+
+def test_owner_test_chart_off_by_the_second_press(monkeypatch):
+    """23.11 (owner): «Тест» pressed again - red, his page has no chart."""
+    import asyncio
+    from telepat.astro import entry_notes as E
+    from telepat.core import avatar_brain
+    E._CACHE.clear()
+    monkeypatch.setattr(avatar_brain, "_store", lambda: None)
+    monkeypatch.setattr(E.EntryChart, "start", lambda self, notify: None)
+
+    async def run():
+        await E.owner_test_start({"city": "Ижевск", "lat": 56.85, "lon": 53.2, "tz": "Europe/Samara"})
+        on = await E.owner_test_chart()
+        await E.owner_test_off()
+        return on, await E.owner_test_chart()
+
+    on, off = asyncio.run(run())
+    assert on is not None and off is None
