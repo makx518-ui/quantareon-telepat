@@ -431,3 +431,32 @@ def test_the_reading_prompt_follows_the_site_day_method():
         assert "## " + head in text
     assert "Дом здесь — ЧАС" in text and "ТОЛЬКО если эта пара стоит строкой" in text
     assert "ПРОСТЫМИ СЛОВАМИ" in text and "вязкое место" in text      # the old image is named as what not to say
+
+
+def _sky_today_messages(notes: str):
+    ctx = ContextPacket(session_id="s", user_id="u", language="ru", current_message="что у меня сегодня?",
+                        intent="casual_conversation",
+                        response_style={"spoken": True, "brain": "sonnet", "owner": True, "astro_notes": notes,
+                                        "found": [{"kind": "sky", "query": "2026-11-22 .. 2026-11-23", "now": True,
+                                                   "text": "сегодня в семь пятьдесят вечера — Луна и Плутон: "
+                                                           "точный квадрат"}]})
+    return "\n".join(str(m["content"]) for m in build_chat_messages(ctx))
+
+
+def test_his_day_is_told_by_the_method_when_the_notes_have_the_story():
+    """23.11 (owner): asked about his day, the avatar tells the through-line of his chart, the sky only as background."""
+    with_story = _sky_today_messages("## НАМЕРЕНИЕ\nx\n## РАССКАЗ О ДНЕ\nготовый рассказ")
+    assert "Отвечай по методике, из своих заметок" in with_story and "РАССКАЗ О ДНЕ" in with_story
+    assert "лунный день" in with_story and "«(уже было)» не" in with_story
+    without = _sky_today_messages("## НАМЕРЕНИЕ\nx")
+    assert "Отвечай по методике" not in without and "Три-четыре главных вещи" in without
+
+
+def test_past_sky_events_are_marked():
+    from zoneinfo import ZoneInfo
+    from telepat.llm.world import mark_past
+    now = datetime(2026, 11, 22, 16, 2, tzinfo=ZoneInfo("Europe/Samara"))
+    text = ("События неба:\n22.11.2026 07:58 — Луна и Юпитер: точный трин\n"
+            "22.11.2026 11:23 — Солнце входит в знак Стрельца\n22.11.2026 19:50 — Луна и Плутон: точный квадрат")
+    out = mark_past(text, now).split("\n")
+    assert out[1].endswith("(уже было)") and out[2].endswith("(уже в силе весь день)") and "(уже" not in out[3]
