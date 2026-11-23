@@ -35,8 +35,9 @@ PCM_SAMPLE_RATE = 24000
 # on a fresh connection.
 TTS_FIRST_CHUNK_SECONDS = float(os.getenv("TELEPAT_TTS_FIRST_CHUNK_SECONDS", "2.5"))
 TTS_ATTEMPTS = max(1, int(os.getenv("TELEPAT_TTS_ATTEMPTS", "3")))
-# 23.11: after the last try starts, its own window is this many times longer (all tries keep running together)
-TTS_LAST_WAIT_FACTOR = float(os.getenv("TELEPAT_TTS_LAST_WAIT_FACTOR", "1.5"))
+# 23.11: after the last try starts, its own window is this many times longer (all tries keep running together):
+# 2.5 + 2.5 + 10 = 15 s in all - like the old avatar, a slow Yandex is waited for, not given up on
+TTS_LAST_WAIT_FACTOR = float(os.getenv("TELEPAT_TTS_LAST_WAIT_FACTOR", "4"))
 PCM_IN_BYTES_PER_SECOND = 16000 * 2     # his voice from the browser: 16 kHz, 16 bit, mono
 MIC_KEEP_SECONDS = 12
 # 14.11 (owner): the end of a paid consultation - a gentle minute's warning and a goodbye
