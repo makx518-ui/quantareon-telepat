@@ -34,7 +34,6 @@ PCM_SAMPLE_RATE = 24000
 # connection hung) - the avatar stood silent. The first piece of voice is waited this long, then asked again
 # on a fresh connection.
 TTS_FIRST_CHUNK_SECONDS = float(os.getenv("TELEPAT_TTS_FIRST_CHUNK_SECONDS", "2.5"))
-TTS_ATTEMPTS = max(1, int(os.getenv("TELEPAT_TTS_ATTEMPTS", "3")))
 PCM_IN_BYTES_PER_SECOND = 16000 * 2     # his voice from the browser: 16 kHz, 16 bit, mono
 MIC_KEEP_SECONDS = 12
 # 14.11 (owner): the end of a paid consultation - a gentle minute's warning and a goodbye
@@ -1684,41 +1683,14 @@ class VoiceSession:
             await self._send_turn_error("response", type(exc).__name__, turn_id)
 
     async def _voice_of(self, phrase: str, language: str, out: asyncio.Queue, turn_id: int) -> None:
-        """22.11 (owner's log): the voice of one phrase from Yandex. If its first piece does not come in
-        TTS_FIRST_CHUNK_SECONDS, the request is dropped and made again on a fresh connection (a hung
-        kept-open connection waited up to 45 s); the board is told each time."""
-        for attempt in range(1, TTS_ATTEMPTS + 1):
-            if self._http is None:
-                self._http = httpx.AsyncClient(timeout=45.0)
-            client = self._http
-            source = yandex_tts.stream_lpcm(phrase, language=language, sample_rate_hertz=PCM_SAMPLE_RATE,
-                                            client=client)
-            began = monotonic()
-            try:
-                first = await asyncio.wait_for(source.__anext__(), timeout=TTS_FIRST_CHUNK_SECONDS)
-            except StopAsyncIteration:
-                return
-            except (asyncio.TimeoutError, httpx.HTTPError) as exc:
-                await _close_quietly(source)
-                slow = isinstance(exc, asyncio.TimeoutError)
-                why = "no voice in %.1f s" % TTS_FIRST_CHUNK_SECONDS if slow else type(exc).__name__
-                self._trace(f"tts #{turn_id} attempt {attempt} failed ({why})", phrase)
-                await self._send_quiet({"type": "tts", "state": "slow" if slow else "error", "attempt": attempt,
-                                        "of": TTS_ATTEMPTS, "ms": round((monotonic() - began) * 1000),
-                                        "turn_id": turn_id})
-                if self._http is client:          # a fresh connection for the next try
-                    self._http = httpx.AsyncClient(timeout=45.0)
-                    asyncio.create_task(_close_later(client))
-                if attempt >= TTS_ATTEMPTS or turn_id != self._active_turn_id:
-                    raise RuntimeError("Yandex voice did not come") from exc
-                continue
-            if attempt > 1:
-                await self._send_quiet({"type": "tts", "state": "back", "attempt": attempt, "turn_id": turn_id,
-                                        "ms": round((monotonic() - began) * 1000)})
-            await out.put(first)
-            async for chunk in source:
-                await out.put(chunk)
-            return
+        """The voice of one phrase from Yandex. 23.11 (owner: «верни, как было раньше») - as in the avatar before
+        22.11: one request on the kept-open connection, waited for as long as it takes (no dropping, no asking
+        again)."""
+        if self._http is None:
+            self._http = httpx.AsyncClient(timeout=45.0)
+        async for chunk in yandex_tts.stream_lpcm(phrase, language=language, sample_rate_hertz=PCM_SAMPLE_RATE,
+                                                  client=self._http):
+            await out.put(chunk)
 
     async def _send_turn_error(self, stage: str, message: str, turn_id: int) -> None:
         self._audio_playback_active = False
