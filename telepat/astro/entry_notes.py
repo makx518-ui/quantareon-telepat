@@ -42,9 +42,9 @@ OPENROUTER = "https://openrouter.ai/api/v1/chat/completions"
 _METHOD_DIR = Path(__file__).resolve().parent / "method"
 # 23.11 (owner): «сквозной сценарий от зарождения асцендента - намерение, откуда кармика, развитие; Луна - главный
 # фон суточного; лунный день в той же обойме» - the notes go the way the site's day horoscope reads a chart
-_SECTIONS = ("НАМЕРЕНИЕ — АСЦЕНДЕНТ", "КАРМИЧЕСКАЯ ОСЬ", "ЛУНА И ЛУННЫЙ ДЕНЬ — ЭМОЦИОНАЛЬНЫЙ ФОН",
-             "СОЛНЦЕ — ЯДРО ЛИЧНОСТИ", "ПЛАНЕТЫ", "СЦЕНАРИЙ ДНЯ", "ДОМА ПО ЧАСАМ", "РЕЗЮМЕ ДНЯ", "НЕРВ ДНЯ",
-             "РАССКАЗ О ДНЕ", "СЦЕНАРИЙ НЕДЕЛИ И МЕСЯЦА", "ПСИХОЛОГИЧЕСКИЙ ПОРТРЕТ И ПОДХОД", "ЕСЛИ РАЗГОВОР ПОЙДЁТ О")
+_SECTIONS = ("НАМЕРЕНИЕ — АСЦЕНДЕНТ", "КАРМИЧЕСКАЯ ОСЬ", "ЛУНА — ЭМОЦИОНАЛЬНЫЙ ФОН", "СОЛНЦЕ — ЯДРО ЛИЧНОСТИ",
+             "ПЛАНЕТЫ", "ДОМА ПО ЧАСАМ", "РЕЗЮМЕ ДНЯ", "НЕРВ ДНЯ", "РАССКАЗ О ДНЕ", "СЦЕНАРИЙ НЕДЕЛИ И МЕСЯЦА",
+             "ПСИХОЛОГИЧЕСКИЙ ПОРТРЕТ И ПОДХОД", "ЕСЛИ РАЗГОВОР ПОЙДЁТ О")
 
 def _letters(heading: str) -> str:
     """A section heading reduced to its letters: «Луна – эмоциональный фон…» == «ЛУНА — ЭМОЦИОНАЛЬНЫЙ ФОН»."""
@@ -597,8 +597,14 @@ _HOUR_ROW = re.compile(r"^\s*дом\s+(\d{1,2})\s+·\s+(\d\d:\d\d)[–-](\d\d:\d
 
 def house_hours(polka: str) -> list[dict]:
     """The day card's table «дом 1 · 07:51–10:45 · утро · сам человек…» from the machine's shelf."""
-    return [{"n": int(m.group(1)), "from": m.group(2), "to": m.group(3), "next_day": bool(m.group(4)),
-             "theme": m.group(5).strip()} for m in _HOUR_ROW.finditer(polka or "")]
+    rows, seen = [], set()
+    for m in _HOUR_ROW.finditer(polka or ""):        # 23.11: the shelf by the scenario names house 1 twice
+        if int(m.group(1)) in seen:
+            continue
+        seen.add(int(m.group(1)))
+        rows.append({"n": int(m.group(1)), "from": m.group(2), "to": m.group(3), "next_day": bool(m.group(4)),
+                     "theme": m.group(5).strip()})
+    return rows
 
 
 _WD = ("пн", "вт", "ср", "чт", "пт", "сб", "вс")
