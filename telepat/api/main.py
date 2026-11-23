@@ -98,6 +98,8 @@ async def health() -> dict[str, object]:
         "version": __version__,
         "build_sha": os.getenv("TELEPAT_BUILD_SHA", "local"),
         "phase": 5,
+        # 23.11 (owner's test: Yandex silent): where this server stands - the way to Yandex depends on it
+        "where": {"cloud": os.getenv("MODAL_CLOUD_PROVIDER", ""), "region": os.getenv("MODAL_REGION", "")},
         "features": {
             "chat": True,
             "astrofractal": True,

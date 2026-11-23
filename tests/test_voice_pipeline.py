@@ -981,3 +981,40 @@ def test_voice_gives_up_after_all_attempts(monkeypatch) -> None:
         asyncio.run(run())
     assert len(calls) == 3
     assert [m["attempt"] for m in websocket.messages if m.get("type") == "tts"] == [1, 2, 3]
+
+
+def test_a_slow_first_voice_still_wins_beside_the_second_try(monkeypatch) -> None:
+    """23.11 (owner's test: three «сдаюсь» in a row): a slow Yandex answer is no longer dropped at the window -
+    the second try runs beside it, and whichever voice comes first is taken."""
+    import telepat.voice.session as voice_session
+
+    calls = []
+
+    async def stream(phrase, *, language, sample_rate_hertz, client):
+        calls.append(client)
+        if len(calls) == 1:
+            await asyncio.sleep(0.3)           # slower than the window, but it comes before the third try
+            yield b"\x05\x00" * 4
+            return
+        await asyncio.Event().wait()           # the second try hangs
+        yield b"\x09\x00" * 4
+
+    monkeypatch.setattr(voice_session, "TTS_FIRST_CHUNK_SECONDS", 0.2)
+    monkeypatch.setattr(voice_session.yandex_tts, "stream_lpcm", stream)
+    websocket = _FakeVoiceWebSocket()
+    session = VoiceSession(websocket, user_id="u", session_id="s", language="ru")
+    session._active_turn_id = 4
+
+    async def run():
+        out = asyncio.Queue()
+        await session._voice_of("Привет.", "ru", out, 4)
+        got = []
+        while not out.empty():
+            got.append(out.get_nowait())
+        await session._http.aclose()
+        return got
+
+    assert asyncio.run(run()) == [b"\x05\x00" * 4]
+    assert len(calls) == 2
+    kinds = [(m["state"], m["attempt"]) for m in websocket.messages if m.get("type") == "tts"]
+    assert kinds == [("slow", 1), ("back", 1)]
