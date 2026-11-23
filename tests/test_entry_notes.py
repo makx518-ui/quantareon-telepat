@@ -181,7 +181,7 @@ def test_live_line_says_exactly_what_is_ready():
     assert "ни одного раздела ещё нет" in c.live_line() and "Полной картины у тебя нет" in c.live_line()
     c.notes = "## НАМЕРЕНИЕ\nx\n## КАРМИЧЕСКАЯ ОСЬ\ny"
     line = c.live_line(owner=True)
-    assert "готово 2 из 10" in line and "готовы: НАМЕРЕНИЕ, КАРМИЧЕСКАЯ ОСЬ" in line and "ещё нет: ЯДРО ДНЯ И ЛУННЫЙ ДЕНЬ" in line
+    assert "готово 2 из 10" in line and "готовы: НАМЕРЕНИЕ, КАРМИЧЕСКАЯ ОСЬ" in line and "ещё нет: ЛУНА И ЛУННЫЙ ДЕНЬ — ЭМОЦИОНАЛЬНЫЙ ФОН" in line
     assert "прошлых разговорах — устарело" in line and "Сонет" not in c.live_line()
     c.state = "ready"
     assert "только 2 из 10" in c.live_line()                         # ended early: said plainly
