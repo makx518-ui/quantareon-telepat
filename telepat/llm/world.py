@@ -515,6 +515,28 @@ def period_story(raw: str, long: bool) -> str:
     return "\n".join(out)
 
 
+_EVENT_AT = re.compile(r"^(\d{2})\.(\d{2})\.(\d{4}) (\d{2}):(\d{2}) — ", re.M)
+
+
+def mark_past(text: str, now: datetime) -> str:
+    """Sky events whose time (local) has passed get «(уже было)» - the avatar does not retell them."""
+    out = []
+    for line in (text or "").split("\n"):
+        m = _EVENT_AT.match(line)
+        if m:
+            try:
+                when = now.replace(year=int(m[3]), month=int(m[2]), day=int(m[1]), hour=int(m[4]), minute=int(m[5]),
+                                   second=0, microsecond=0)
+            except ValueError:
+                when = None
+            if when is not None and when <= now and "(уже" not in line:
+                # a sign change, a turn of a planet, a new or full moon, an eclipse holds the whole day
+                lasting = re.search(r"входит в знак|ретроград|олнолуние|оволуние|атмение", line)
+                line = line + (" (уже в силе весь день)" if lasting else " (уже было)")
+        out.append(line)
+    return "\n".join(out)
+
+
 async def answer(kind: str, query: str, here: dict | None = None) -> str | None:
     try:
         if kind == "weather":
@@ -544,6 +566,9 @@ async def answer(kind: str, query: str, here: dict | None = None) -> str | None:
                 span = (date.fromisoformat(days[1]) - date.fromisoformat(days[0])).days
                 return sky_words("Готовый рассказ о периоде, по порядку:\n" + period_story(text, span > 10), today)
             if now is not None and query.startswith(today.isoformat()):
+                # 23.11 (owner's test): at 16:00 he retold the morning's three aspects («утренняя тройка уже
+                # отыграла») - an event that has already passed is marked, and is not told
+                text = mark_past(text, now)
                 from telepat.llm.prompt import sky_now_text
                 long_span = len(days) == 2 and (date.fromisoformat(days[1]) - date.fromisoformat(days[0])).days > 2
                 now_text = await asyncio.to_thread(sky_now_text, now)
