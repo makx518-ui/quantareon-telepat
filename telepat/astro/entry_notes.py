@@ -35,15 +35,16 @@ ENGINE_URL = os.getenv("TELEPAT_ENGINE_URL", "https://voice.quantareon.com").rst
 NOTES_MODEL = os.getenv("TELEPAT_ASTRO_NOTES_MODEL", "anthropic/claude-sonnet-5.5")
 # 14.11 (owner, after the probe of his own chart): medium - all six sections in ~40 s for ~$0.10, the same
 # substance as «high» (2 min, $0.23); a new name, so no old «high» setting can linger anywhere
-NOTES_EFFORT = os.getenv("TELEPAT_CHART_EFFORT", "medium")
-NOTES_MAX_TOKENS = int(os.getenv("TELEPAT_ASTRO_NOTES_MAX_TOKENS", "24000"))
+# 23.11 (owner): «ставь high» - the reading by his full scenario (12 sections, the whole 30 days) gets high
+NOTES_EFFORT = os.getenv("TELEPAT_CHART_EFFORT", "high")
+NOTES_MAX_TOKENS = int(os.getenv("TELEPAT_ASTRO_NOTES_MAX_TOKENS", "32000"))
 STALL_SECONDS = int(os.getenv("TELEPAT_ASTRO_NOTES_STALL_SECONDS", "180"))
 OPENROUTER = "https://openrouter.ai/api/v1/chat/completions"
 _METHOD_DIR = Path(__file__).resolve().parent / "method"
 # 23.11 (owner): «сквозной сценарий от зарождения асцендента - намерение, откуда кармика, развитие; Луна - главный
 # фон суточного; лунный день в той же обойме» - the notes go the way the site's day horoscope reads a chart
-_SECTIONS = ("НАМЕРЕНИЕ", "КАРМИЧЕСКАЯ ОСЬ", "ЛУНА И ЛУННЫЙ ДЕНЬ — ЭМОЦИОНАЛЬНЫЙ ФОН", "СОЛНЦЕ — КУДА НАПРАВЛЕН ДЕНЬ",
-             "СКВОЗНОЙ СЦЕНАРИЙ ДНЯ", "НЕРВ ДНЯ", "РАССКАЗ О ДНЕ", "СЦЕНАРИЙ НЕДЕЛИ И МЕСЯЦА",
+_SECTIONS = ("НАМЕРЕНИЕ — АСЦЕНДЕНТ", "КАРМИЧЕСКАЯ ОСЬ", "ЛУНА — ЭМОЦИОНАЛЬНЫЙ ФОН", "СОЛНЦЕ — ЯДРО ЛИЧНОСТИ",
+             "ПЛАНЕТЫ", "ДОМА ПО ЧАСАМ", "РЕЗЮМЕ ДНЯ", "НЕРВ ДНЯ", "РАССКАЗ О ДНЕ", "СЦЕНАРИЙ НЕДЕЛИ И МЕСЯЦА",
              "ПСИХОЛОГИЧЕСКИЙ ПОРТРЕТ И ПОДХОД", "ЕСЛИ РАЗГОВОР ПОЙДЁТ О")
 
 def _letters(heading: str) -> str:
@@ -118,6 +119,8 @@ class EntryChart:
         self.hours: list[dict] = []    # the machine's houses by the hour: {n, from, to, next_day, theme}
         self.lunar_day = None          # 23.11: the lunar day of the entry second (by the Moon's rises there)
         self.lunar_day_till = ""       # ISO UTC: the next moonrise - the next lunar day begins
+        self.moon_phase = ""           # 23.11: the Moon's phase in words (the machine)
+        self.srok_read = ""            # 23.11 (owner): the whole perspective for Sonnet (each day's sense, transits)
         self._task: asyncio.Task | None = None
         self.key: tuple[str, str] = ("", "")   # (who, day) - the chart's name in the store
         self.board: list[str] = []             # every line for the board, in order (the reader writes them)
@@ -169,11 +172,12 @@ class EntryChart:
             till = datetime.fromisoformat(self.lunar_day_till).astimezone(tz) if self.lunar_day_till else None
         except ValueError:
             till = None
+        phase = f" Фаза Луны: {self.moon_phase}." if self.moon_phase else ""
         if till and now >= till:
-            return f"ЛУННЫЙ ДЕНЬ: {n % 30 + 1}-й (начался с восходом Луны в {till.strftime('%H:%M')})."
+            return f"ЛУННЫЙ ДЕНЬ: {n % 30 + 1}-й (начался с восходом Луны в {till.strftime('%H:%M')})." + phase
         return (f"ЛУННЫЙ ДЕНЬ: {n}-й" + (f", до восхода Луны в {till.strftime('%H:%M')}"
                                           + ("" if till.date() == now.date() else f" ({_WD[till.weekday()]})")
-                                          + f", потом {n % 30 + 1}-й" if till else "") + ".")
+                                          + f", потом {n % 30 + 1}-й" if till else "") + "." + phase)
 
     def lunar_block(self) -> str:
         """The lunar day for Sonnet's reading (the machine's number, the next moonrise)."""
@@ -188,7 +192,7 @@ class EntryChart:
             till = None
         return (f"ЛУННЫЙ ДЕНЬ (машина, по восходам Луны в его месте): {n}-й"
                 + (f"; идёт до восхода Луны {_WD[till.weekday()]} {till.strftime('%d.%m %H:%M')}, затем {n % 30 + 1}-й"
-                   if till else "") + ".")
+                   if till else "") + "." + (f" ФАЗА ЛУНЫ (машина): {self.moon_phase}." if self.moon_phase else ""))
 
     def moon_now(self, now: datetime | None = None) -> str:
         """14.11 (owner): «по Луне он ориентируется по его настроению» - the Moon of this very minute: degree,
@@ -369,6 +373,8 @@ class EntryChart:
             self.asc, self.srok, self.days = data.get("asc", ""), data.get("srok", ""), data.get("dni") or []
             self.hours = house_hours(data.get("polka", ""))      # 14.11 (owner): the day divided by houses
             self.lunar_day, self.lunar_day_till = data.get("lunnyy_den"), data.get("lunnyy_den_do") or ""
+            self.moon_phase = data.get("faza") or ""
+            self.srok_read = data.get("srok_chtenie") or ""
             await notify(f"Карта входа посчитана: асцендент {self.asc}")
             self.state = "reading"
             await self._read(data.get("polka", ""), notify)
@@ -404,10 +410,13 @@ class EntryChart:
             "messages": [
                 {"role": "system", "content": _method_system()},
                 {"role": "user", "content": "ПОЛНАЯ ПОЛОЧКА МАШИНЫ:\n\n" + polka
-                 + ("\n\nПЕРСПЕКТИВА НА 30 ДНЕЙ ОТ ЕГО ВХОДА (машина):\n" + with_weekdays(self.srok, self.moment)
-                    if self.srok else "")
+                 + ("\n\nПЕРСПЕКТИВА НА 30 ДНЕЙ ОТ ЕГО ВХОДА (машина: вся развёртка — Луна и Солнце по домам корня, смысл "
+                    "каждого дня по асценденту дня, все транзиты к точкам корня с точным временем: ⭐ стержни, • рабочие, "
+                    "· фон; лунации, узловые дни, нерв срока, точка выхода):\n"
+                    + with_weekdays(self.srok_read or self.srok, self.moment) if (self.srok_read or self.srok) else "")
                  + ("\n\n" + self.lunar_block() if self.lunar_block() else "")
-                 + ("\n\nСЕГОДНЯ И ЗАВТРА ПО ЧАСАМ (машина: события Луны со временем и смыслом градусов):\n"
+                 + ("\n\nСЕГОДНЯ И ЗАВТРА ПО ЧАСАМ (машина: все события дня по карте корня — точное время и смысл "
+                    "градусов; Луна по домам корня):\n"
                     + "\n\n".join(_with_weekday_title(_moon_day(d.get("tekst", "")), d) for d in self.days[:2])
                     if self.days else "")
                  + "\n\n" + load_prompt("astro_notes.md")},
@@ -536,7 +545,7 @@ async def owner_view() -> list[dict]:
 
 _SNAP_FIELDS = ("state", "asc", "srok", "days", "notes", "started", "cost", "from_page", "done", "read_from",
                 "section_at", "last_news", "last_text", "chars", "finish", "tokens", "broken", "board", "hours",
-                "lunar_day", "lunar_day_till")
+                "lunar_day", "lunar_day_till", "moon_phase", "srok_read")
 
 
 def _remote() -> bool:
@@ -544,7 +553,7 @@ def _remote() -> bool:
 
 
 # 23.11: the reading method changed (the site's day method, the lunar day) - charts read the old way are read anew
-_METHOD = "3"
+_METHOD = "5"
 
 
 def _snap_name(key: tuple[str, str]) -> str:
@@ -594,8 +603,14 @@ _HOUR_ROW = re.compile(r"^\s*дом\s+(\d{1,2})\s+·\s+(\d\d:\d\d)[–-](\d\d:\d
 
 def house_hours(polka: str) -> list[dict]:
     """The day card's table «дом 1 · 07:51–10:45 · утро · сам человек…» from the machine's shelf."""
-    return [{"n": int(m.group(1)), "from": m.group(2), "to": m.group(3), "next_day": bool(m.group(4)),
-             "theme": m.group(5).strip()} for m in _HOUR_ROW.finditer(polka or "")]
+    rows, seen = [], set()
+    for m in _HOUR_ROW.finditer(polka or ""):        # 23.11: the shelf by the scenario names house 1 twice
+        if int(m.group(1)) in seen:
+            continue
+        seen.add(int(m.group(1)))
+        rows.append({"n": int(m.group(1)), "from": m.group(2), "to": m.group(3), "next_day": bool(m.group(4)),
+                     "theme": m.group(5).strip()})
+    return rows
 
 
 _WD = ("пн", "вт", "ср", "чт", "пт", "сб", "вс")
@@ -669,11 +684,13 @@ def _moon_next(days: list[dict], now: datetime, limit: int = 2) -> str:
 
 
 def _moon_day(text: str) -> str:
-    """A machine day for Sonnet's Moon section: the Moon's house and its events with time and degree meanings."""
+    """A machine day for Sonnet: the Moon's house and EVERY timed event of the day with its degree meanings.
+    23.11 (owner's critique): only lines with the word «Луна» were kept - «в 13:31 Меркурий встаёт в оппозицию к Луне»
+    (the case «Луне») and «в 23:09 Венера к узлам» never reached Sonnet; now nothing timed is dropped."""
     keep = []
     for line in (text or "").splitlines():
         s = line.strip()
-        if s.startswith(("ДЕНЬ ", "Луна:", "⟦", "ФАКТ МАШИНЫ", "◆ СМЫСЛ ПО ГРАДУСАМ")) and ("Луна" in s or s.startswith("ДЕНЬ ")):
+        if s.startswith(("ДЕНЬ ", "Луна:", "⟦", "ФАКТ МАШИНЫ", "◆ СМЫСЛ ПО ГРАДУСАМ", "▸ СМЫСЛ ДНЯ", "•", "·", "◉")):
             keep.append(s if len(s) <= 900 else s[:900].rsplit(" ", 1)[0] + "…")
     return "\n".join(keep)
 

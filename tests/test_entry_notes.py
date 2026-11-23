@@ -92,11 +92,11 @@ def test_stage_tells_the_truth_and_forbids_inventions():
     c = E.EntryChart(datetime(2026, 11, 13, 1, 18, tzinfo=timezone.utc), PLACE)
     c.notes, c.state, c.done = "## СУТЬ\nx\n## СФЕРЫ\ny", "reading", 2
     block = c.prompt_block(owner=True)
-    assert "Сонет пишет заметки" in c.live_line(owner=True) and "готово 2 из 10" in c.live_line(owner=True)
+    assert "Сонет пишет заметки" in c.live_line(owner=True) and "готово 2 из 12" in c.live_line(owner=True)
     assert "окно этапов" in block and "Сонет прочитал карту входа" in block
     assert "ни колёс" in block and "дни до входа" in block
     c.state, c.notes = "ready", "\n".join("## " + h + "\nx" for h in E._SECTIONS)
-    assert "Сонет прочитал все 10 разделов" in c.live_line(owner=True) and "заметки готовы" in c.live_line()
+    assert "Сонет прочитал все 12 разделов" in c.live_line(owner=True) and "заметки готовы" in c.live_line()
 
 
 def test_run_flow_with_fake_engine_and_sonnet(monkeypatch):
@@ -140,7 +140,7 @@ def test_run_flow_engine_down(monkeypatch):
     monkeypatch.setattr(E, "_engine", broken)
     c = E.EntryChart(datetime(2026, 11, 13, 1, 18, tzinfo=timezone.utc), PLACE)
     asyncio.run(c._run(notify))
-    assert c.state == "failed" and "оборвалось на 0 из 10" in told[-1] and "502" in c.broken
+    assert c.state == "failed" and "оборвалось на 0 из 12" in told[-1] and "502" in c.broken
     block = c.prompt_block(owner=True)
     assert "не удалось" in c.live_line(owner=True) and "заметок по небу нет" in c.live_line() and "ЗНАНИЕ О СОБЕСЕДНИКЕ" not in block
 
@@ -179,14 +179,14 @@ def test_live_line_says_exactly_what_is_ready():
     assert "машина ещё считает" in c.live_line(owner=True)
     c.state, c.srok = "reading", "срок"
     assert "ни одного раздела ещё нет" in c.live_line() and "Полной картины у тебя нет" in c.live_line()
-    c.notes = "## НАМЕРЕНИЕ\nx\n## КАРМИЧЕСКАЯ ОСЬ\ny"
+    c.notes = "## НАМЕРЕНИЕ — АСЦЕНДЕНТ\nx\n## КАРМИЧЕСКАЯ ОСЬ\ny"
     line = c.live_line(owner=True)
-    assert "готово 2 из 10" in line and "готовы: НАМЕРЕНИЕ, КАРМИЧЕСКАЯ ОСЬ" in line and "ещё нет: ЛУНА И ЛУННЫЙ ДЕНЬ — ЭМОЦИОНАЛЬНЫЙ ФОН" in line
+    assert "готово 2 из 12" in line and "готовы: НАМЕРЕНИЕ — АСЦЕНДЕНТ, КАРМИЧЕСКАЯ ОСЬ" in line and "ещё нет: ЛУНА — ЭМОЦИОНАЛЬНЫЙ ФОН" in line
     assert "прошлых разговорах — устарело" in line and "Сонет" not in c.live_line()
     c.state = "ready"
-    assert "только 2 из 10" in c.live_line()                         # ended early: said plainly
+    assert "только 2 из 12" in c.live_line()                         # ended early: said plainly
     c.notes = "\n".join("## " + h + "\nx" for h in E._SECTIONS)
-    assert "Сонет прочитал все 10 разделов" in c.live_line(owner=True)
+    assert "Сонет прочитал все 12 разделов" in c.live_line(owner=True)
     assert "Сейчас:" not in c.prompt_block(owner=True)             # the big block stays the same (cached)
 
 
@@ -221,8 +221,8 @@ def test_a_silent_sonnet_is_cut_off_and_never_left_at_reading(monkeypatch):
     monkeypatch.setattr(E.EntryChart, "_read", stuck_read)
     c = E.EntryChart(datetime(2026, 11, 14, 3, 51, tzinfo=timezone.utc), PLACE)
     asyncio.run(c._run(notify))
-    assert c.state == "ready" and "оборвалось на 2 из 10" in told[-1] and "молчал 180" in told[-1]
-    assert "только 2 из 10" in c.live_line(owner=True) and "молчал" in c.live_line(owner=True)
+    assert c.state == "ready" and "оборвалось на 2 из 12" in told[-1] and "молчал 180" in told[-1]
+    assert "только 2 из 12" in c.live_line(owner=True) and "молчал" in c.live_line(owner=True)
 
 
 def test_the_reading_outlives_the_talk(monkeypatch):
@@ -427,11 +427,12 @@ def test_the_reading_prompt_follows_the_site_day_method():
     """23.11: the notes prompt reads the chart the way the site's day horoscope does."""
     from telepat.config.prompt_loader import load_prompt
     text = load_prompt("astro_notes.md")
-    for head in E._SECTIONS:
-        assert "## " + head in text
+    for i, head in enumerate(E._SECTIONS, 1):
+        assert f"## {i}. {head}" in text
     assert "Дом здесь — ЧАС" in text and "ТОЛЬКО если эта пара стоит строкой" in text
     assert "ПРОСТЫМИ СЛОВАМИ" in text and "вязкое место" in text      # the old image is named as what not to say
     assert "ВСЕ ДВЕНАДЦАТЬ ДОМОВ ПО ЧАСАМ" in text and "ни одного не пропуская" in text   # 23.11 (owner)
+    assert "СВЯЗИ НАМЕРЕНИЯ СО ВСЕЙ КАРТОЙ" in text and "ближайшая связь" in text      # 23.11 (owner): ASC links
 
 
 def _sky_today_messages(notes: str):
@@ -469,4 +470,74 @@ def test_a_section_with_another_dash_is_not_missing():
     heads = [h.replace(" — ", " – ") for h in E._SECTIONS]
     heads[-1] = "Если разговор пойдёт о..."
     c.state, c.notes = "ready", "\n".join("## " + h + "\nx" for h in heads)
-    assert "Сонет прочитал все 10 разделов" in c.live_line(owner=True) and "нет —" not in c.live_line(owner=True)
+    assert "Сонет прочитал все 12 разделов" in c.live_line(owner=True) and "нет —" not in c.live_line(owner=True)
+
+
+def test_moon_phase_goes_with_the_lunar_day():
+    c = E.EntryChart(datetime(2026, 11, 22, 12, 2, tzinfo=timezone.utc), PLACE)
+    c.lunar_day, c.lunar_day_till = 14, "2026-11-23T10:37:54+00:00"
+    c.moon_phase = "растущая выпуклая, в прибывающей фазе, на пути к полнолунию"
+    assert "ФАЗА ЛУНЫ (машина): растущая выпуклая" in c.lunar_block()
+    assert "Фаза Луны: растущая выпуклая" in c.lunar_line(datetime(2026, 11, 22, 12, 30, tzinfo=timezone.utc))
+
+
+def test_every_timed_event_of_the_day_reaches_sonnet():
+    """23.11 (owner's critique): «в 13:31 Меркурий … в оппозицию к Луне» was lost (the word «Луне»), and so was
+    «в 23:09 Венера … в трин к Северному узлу» - every timed fact of the day now goes to Sonnet."""
+    day = ("ДЕНЬ 1 · 23 ноября 2026 года · 09:46–24:00\n"
+           "    Луна: в четвёртом доме корня\n"
+           "    ⟦2⟧ ФАКТ МАШИНЫ: В 13:31 Меркурий из десятого дома встаёт в оппозицию к Луне твоей карты\n"
+           "      • 23.11 13:31 · Меркурий оппозиция Луна корня\n"
+           "      ◆ СМЫСЛ ПО ГРАДУСАМ: транзитный Меркурий …\n"
+           "    ⟦4⟧ ФАКТ МАШИНЫ: В 23:09 Венера из десятого дома встаёт в трин к Северному узлу твоей карты\n"
+           "      · 23.11 23:09 · Венера трин Сев.Узел корня\n"
+           "    Асцендент дня (точка сборки): 15-й градус Стрельца\n")
+    out = E._moon_day(day)
+    assert "В 13:31 Меркурий" in out and "В 23:09 Венера" in out and "23.11 23:09 · Венера трин" in out
+    assert "точка сборки" not in out
+
+
+def test_sonnet_reads_the_new_shelf_by_the_owners_critique():
+    """23.11 (owner): Sonnet reads the machine's shelf section by section, the Moon only from section 3, and the
+    avatar uses it in the talk."""
+    from telepat.config.prompt_loader import load_prompt
+    notes = load_prompt("astro_notes.md")
+    for rule in ("КАК УСТРОЕНА ПОЛОЧКА", "ДВА СЛОЯ ДОМОВ", "ДВА СЛОЯ ВРЕМЕНИ", "СОБЫТИЙ НЕ ПРЕДСКАЗЫВАЙ",
+                 "СЕКТА (шапка полочки)", "СИЛА ПЛАНЕТ", "РЕЦЕПЦИЯ", "ПУСТОЙ ДОМ НЕ «ПУСТ»",
+                 "ЛУННЫЙ ДЕНЬ — символ и смысл ТОЛЬКО из полочки", "ПРОВЕРКА ПЕРЕД ОТДАЧЕЙ",
+                 "ВСЁ О ЛУНЕ ЛЕЖИТ В РАЗДЕЛЕ 3 ПОЛОЧКИ", "СОЛНЦЕ И ЛУНА ВМЕСТЕ", "ПО ЗНАКУ", "«ЧТО ТЯНЕТ»"):
+        assert rule in notes, rule
+    avatar = load_prompt("avatar.md")
+    assert "ЭМОЦИОНАЛЬНЫЙ ФОН БЕРИ С ОДНОЙ ПОЛОЧКИ" in avatar and "какой сегодня лунный день" in avatar
+    assert "Говори о тенденциях и состоянии, а не о событиях" in avatar
+
+
+def test_critique_round_two_sonnet_rules_and_the_whole_perspective(monkeypatch):
+    """23.11 (owner, round 2): no astro words in the spoken story, inner states only as a possibility, benefic out of
+    sect, figures main / secondary, and the whole 30-day perspective (each day's sense, transits) reaches Sonnet."""
+    from telepat.config.prompt_loader import load_prompt
+    notes = load_prompt("astro_notes.md")
+    assert "БЕЗ АСТРОЛОГИЧЕСКИХ СЛОВ" in notes and "«полнолуния»" in notes and "четырнадцатый лунный день" in notes
+    assert "может прийти\n    ясность" in notes or "может прийти ясность" in notes.replace("\n    ", " ")
+    assert "Благодетель вне секты" in notes and "ОСНОВНАЯ (из планет)" in notes and "второстепенная" in notes
+    assert "СТЕРЖНИ СРОКА ⭐" in notes and "дни 1–7 по одному" in notes
+
+    async def fake_engine(moment, place):
+        return {"ok": True, "asc": "Стрелец 15", "srok": "СЖАТЫЙ", "srok_chtenie": "ВСЯ РАЗВЁРТКА ⭐ 15.12", "dni": [],
+                "polka": "ПОЛКА"}
+
+    sent = {}
+
+    async def fake_read(self, polka, notify):
+        sent["srok_read"] = self.srok_read
+        self.notes = "## 1. НАМЕРЕНИЕ — АСЦЕНДЕНТ\nx"
+
+    async def notify(t):
+        pass
+
+    monkeypatch.setattr(E, "_engine", fake_engine)
+    monkeypatch.setattr(E.EntryChart, "_read", fake_read)
+    c = E.EntryChart(datetime(2026, 11, 23, 5, 46, tzinfo=timezone.utc), PLACE)
+    asyncio.run(c._run(notify))
+    assert sent["srok_read"] == "ВСЯ РАЗВЁРТКА ⭐ 15.12" and c.srok == "СЖАТЫЙ"        # talk keeps the short one
+    assert c.snapshot()["srok_read"] == "ВСЯ РАЗВЁРТКА ⭐ 15.12"
