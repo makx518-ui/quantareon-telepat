@@ -1032,7 +1032,10 @@ class VoiceSession:
         if not entry_notes.allowed(owner=self.owner, paid=paid):
             return
         where = dict(self._here() or {})
-        if self.entry_at:                       # the very point the site's day card was built on
+        # 23.11 (owner, VPN test: the wheel said Ижевск, the chart was read for Frankfurt): the place is the
+        # wheel's - the browser's exact place, the one the owner sees. The point saved with the day card is taken
+        # only when the wheel gave no coordinates.
+        if self.entry_at and (where.get("lat") is None or where.get("lon") is None):
             where["lat"], where["lon"] = self.entry_at
             where.setdefault("tz", "Europe/Samara")
         self._entry = entry_notes.chart_for(self.user_id, where or None, self.entry_iso)

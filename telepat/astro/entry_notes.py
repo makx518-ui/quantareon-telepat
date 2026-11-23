@@ -367,7 +367,8 @@ class EntryChart:
         try:
             self.state = "counting"
             local = self.moment.astimezone(ZoneInfo(self.place.get("tz") or "Europe/Samara"))
-            await notify(f"Считаю карту входа: {local.strftime('%d.%m %H:%M:%S')}, {self.place.get('city') or '—'} · "
+            await notify(f"Считаю карту входа: {local.strftime('%d.%m %H:%M:%S')}, {self.place.get('city') or '—'} "
+                         + f"({float(self.place.get('lat')):.2f}; {float(self.place.get('lon')):.2f})".replace(".", ",") + " · "
                          + ("секунда входа с сайта" if self.from_page else "секунды входа нет — беру начало разговора"))
             data = await _engine(self.moment, self.place)
             self.asc, self.srok, self.days = data.get("asc", ""), data.get("srok", ""), data.get("dni") or []
@@ -761,7 +762,12 @@ def chart_for(user_id: str | None, place: dict | None, entry_iso: str | None) ->
         day = moment.astimezone(ZoneInfo(tz)).date().isoformat()
     except Exception:
         day = moment.date().isoformat()
-    key = (user_id or f"{place.get('lat')},{place.get('lon')}", day)
+    # 23.11 (owner, VPN test): a chart read for another place is never taken again - the place is in its name
+    try:
+        at = f"{float(place['lat']):.2f},{float(place['lon']):.2f}"
+    except (TypeError, ValueError):
+        return None
+    key = (user_id or at, f"{day}@{at}")
     now = time.time()
     for k in [k for k, c in _CACHE.items() if now - c.started > _CACHE_SECONDS]:
         _CACHE.pop(k, None)

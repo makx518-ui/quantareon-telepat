@@ -541,3 +541,14 @@ def test_critique_round_two_sonnet_rules_and_the_whole_perspective(monkeypatch):
     asyncio.run(c._run(notify))
     assert sent["srok_read"] == "ВСЯ РАЗВЁРТКА ⭐ 15.12" and c.srok == "СЖАТЫЙ"        # talk keeps the short one
     assert c.snapshot()["srok_read"] == "ВСЯ РАЗВЁРТКА ⭐ 15.12"
+
+
+def test_a_chart_for_another_place_is_never_taken_again():
+    """23.11 (owner, VPN test): the chart read for Frankfurt must not come back for Izhevsk."""
+    from telepat.astro import entry_notes as E
+    E._CACHE.clear()
+    iso = "2026-11-23T05:46:56+00:00"
+    izh = E.chart_for("vlad", {"city": "Ижевск", "lat": 56.85, "lon": 53.2, "tz": "Europe/Samara"}, iso)
+    fra = E.chart_for("vlad", {"city": "Ижевск", "lat": 50.11, "lon": 8.68, "tz": "Europe/Samara"}, iso)
+    assert izh is not fra and izh.key != fra.key and "56.85,53.20" in izh.key[1]
+    assert E.chart_for("vlad", {"city": "Ижевск", "lat": 56.85, "lon": 53.2, "tz": "Europe/Samara"}, iso) is izh
