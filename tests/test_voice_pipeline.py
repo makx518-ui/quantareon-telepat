@@ -971,3 +971,13 @@ def test_heard_enough_and_the_rest_from_the_sentence_start() -> None:
     planned = ["Раздражение к вечеру ложится на картину.", "Если заметишь, что цепляешься к мелочам, отойди в тишину."]
     rest = _unsaid_part(planned, "", "Раздражение к вечеру ложится на картину. Если заметишь, что цепляешься к")
     assert rest.startswith("Если заметишь")
+
+
+def test_voice_cues_hear_pace_absolutes_and_returns() -> None:
+    """24.11 (owner): the avatar hears only words - the server tells it how he speaks."""
+    from telepat.voice.session import voice_cues
+    h = ["Опять на работе завал, всё на мне", "Не знаю, наверное устал. На работе опять",
+         "Работа меня выматывает, я должен всё тянуть"]
+    cues = voice_cues(h[-1], 6.0, h)
+    assert "медленно" in cues and "должен" in cues and "работ" in cues
+    assert "коротко" in voice_cues("Да", 1.2, h) and "медленно" not in voice_cues("Да", 1.2, h)

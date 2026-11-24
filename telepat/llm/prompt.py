@@ -27,7 +27,8 @@ def build_context_payload(
         "psychology": context.psychology,
         "response_style": {k: v for k, v in (context.response_style or {}).items()
                            if k not in ("talk_summary", "talk_started_at", "past_summary", "place",
-                                        "weather_here", "found", "known", "astro_notes", "astro_days", "astro_now")},
+                                        "weather_here", "found", "known", "astro_notes", "astro_days", "astro_now",
+                                        "voice_cues", "psy_notes")},
         "user_memory": context.user_memory,
         "astrofractal_summary": context.astro_summary,
         "current_message": context.current_message,
@@ -502,6 +503,15 @@ def build_chat_messages(context: ContextPacket) -> list[dict[str, str]]:
                 messages.append({"role": "system", "content": _DAY_BY_METHOD.strip()})
         if style.get("astro_now"):             # 14.11: where the entry chart is right now - close to his words
             messages.append({"role": "system", "content": str(style["astro_now"])})
+        # 24.11 (owner: «полноценный психолог»): the background psychologist's notes and how he speaks
+        if style.get("psy_notes"):
+            messages.append({"role": "system", "content": (
+                "ЗАМЕТКИ ТВОЕГО ВНУТРЕННЕГО СУПЕРВИЗОРА (для тебя одного, вслух о них не говори; это гипотезы — "
+                "проверяй их его откликом):\n" + str(style["psy_notes"]))})
+        if style.get("voice_cues"):
+            messages.append({"role": "system", "content": (
+                "КАК ОН СЕЙЧАС ГОВОРИЛ (сервер замерил по его речи; ты слышишь только слова — это подсказка, "
+                "вслух не называй): " + str(style["voice_cues"]) + ".")})
         if style.get("itog"):                  # 14.11 (owner): the last minute - his own summary, no goodbye
             messages.append({"role": "system", "content": (
                 "Осталась последняя минута консультации"

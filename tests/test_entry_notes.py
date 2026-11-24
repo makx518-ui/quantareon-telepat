@@ -607,3 +607,16 @@ def test_with_his_chart_the_common_sky_is_not_given_and_the_day_goes_by_the_scen
     with_chart = msgs("## 1. НАМЕРЕНИЕ\nx\n## 9. РАССКАЗ О ДНЕ\ny")
     assert "движок Керикион (Kerykeion)" not in with_chart and "Отвечай по методике" in with_chart
     assert "движок Керикион (Kerykeion)" in msgs("")
+
+
+def test_the_background_psychologist_and_voice_cues_reach_the_avatar():
+    """24.11 (owner: «полноценный психолог»): supervisor notes and how he speaks go to the avatar."""
+    from telepat.psychology import supervisor
+    notes = "## 10. СЦЕНАРИЙ\nx\n## 11. ПСИХОЛОГИЧЕСКИЙ ПОРТРЕТ И ПОДХОД\nТемп спокойный.\n## 12. ЕСЛИ РАЗГОВОР ПОЙДЁТ О…\ny"
+    assert supervisor.section(notes, "ПСИХОЛОГИЧЕСКИЙ ПОРТРЕТ") == "Темп спокойный."
+    ctx = ContextPacket(session_id="s", user_id="u", language="ru", current_message="устал я", intent="casual_conversation",
+                        response_style={"spoken": True, "brain": "sonnet", "psy_notes": "1. ЗАПРОС: боится не справиться",
+                                        "voice_cues": "говорит медленно, с паузами"})
+    text = "\n".join(str(m["content"]) for m in build_chat_messages(ctx))
+    assert "ЗАМЕТКИ ТВОЕГО ВНУТРЕННЕГО СУПЕРВИЗОРА" in text and "боится не справиться" in text
+    assert "КАК ОН СЕЙЧАС ГОВОРИЛ" in text and "говорит медленно" in text
