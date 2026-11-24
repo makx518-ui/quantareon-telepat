@@ -341,7 +341,9 @@ async def enter(nomer: str, *, owner: bool, ip: str = "", kluch: str | None = No
         db = await _load()
         _expire(db, now)
         z = next((z for z in reversed(db["zapisi"]) if z["nomer"] == nomer), None) if nomer else None
-        if z is None or (z.get("vladelec") and not owner):      # Влад's own test bookings: only with his pass
+        # 24.11 (owner: «проверить, как посетитель, из другого браузера»): Влад's own test booking may be entered
+        # from any browser by its number - free, like his own entry; the first browser in gets the key
+        if z is None:
             raise ZapisError("unknown", 404)
         start = _from_iso(z["start"])
         if z["status"] == "zapisan" and now < start - timedelta(minutes=EARLY_MINUTES):
@@ -352,8 +354,8 @@ async def enter(nomer: str, *, owner: bool, ip: str = "", kluch: str | None = No
         if first:
             z["status"], z["prishel_v"] = "prishel", _iso(now)
             z["kluch"] = secrets.token_urlsafe(18)
-            if owner:
-                _paid(z, now, "владелец, бесплатно")
+            if owner or z.get("vladelec"):
+                _paid(z, now, "владелец, бесплатно" if owner else "тест владельца как посетитель, бесплатно")
             await _save(db)
         elif not owner and not _key_ok(z, kluch):
             raise ZapisError("drugoe_ustroystvo", 409)          # already came in from another browser

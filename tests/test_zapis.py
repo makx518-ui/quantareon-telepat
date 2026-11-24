@@ -239,13 +239,16 @@ def test_a_number_alone_gives_no_pass(monkeypatch):
     assert again["pass"] == s["pass"]                                    # the same browser comes back
 
 
-def test_owner_test_booking_only_with_his_pass(monkeypatch):
+def test_owner_test_booking_can_be_entered_as_a_visitor(monkeypatch):
+    """24.11 (owner): «проверить, как посетитель, из другого браузера» - his test booking by its number from any
+    browser, free; the first browser in gets the key, another browser then cannot come in."""
     monkeypatch.setattr(Z, "_now", at(datetime(2026, 11, 14, 12, 0, tzinfo=timezone.utc)))
     b = run(Z.book("now", 15, MSK, "", owner=True))
-    with pytest.raises(Z.ZapisError) as e:                              # a stranger with Влад's number: nothing, free or not
-        run(Z.enter(b["nomer"], owner=False))
-    assert e.value.reason == "unknown"
-    assert run(Z.enter(b["nomer"], owner=True))["status"] == "oplachen"
+    first = run(Z.enter(b["nomer"], owner=False))
+    assert first["status"] == "oplachen" and first["kluch"]
+    with pytest.raises(Z.ZapisError) as e:
+        run(Z.enter(b["nomer"], owner=False, kluch="another"))
+    assert e.value.reason == "drugoe_ustroystvo"
 
 
 def test_fake_bookings_are_limited_per_address(monkeypatch):
