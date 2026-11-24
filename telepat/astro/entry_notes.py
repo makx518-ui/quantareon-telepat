@@ -91,6 +91,31 @@ def entry_moment(entry_iso: str | None, now: datetime | None = None) -> datetime
     return now.replace(microsecond=0)
 
 
+_HOURS_GEN = ("полуночи", "часа", "двух", "трёх", "четырёх", "пяти", "шести", "семи", "восьми", "девяти", "десяти",
+              "одиннадцати", "полудня")
+
+
+def time_words(hhmm: str) -> str:
+    """24.11 (owner: «три минуты двенадцатого» вместо 23:03) - the time as the avatar says it, ready:
+    «23:03» -> «около одиннадцати вечера». The model never converts the digits itself."""
+    try:
+        h, m = (int(x) for x in hhmm.split(":")[:2])
+    except (ValueError, AttributeError):
+        return ""
+    total = (h * 60 + m + 30) // 60 % 24           # the nearest whole hour
+    if total == 0:
+        return "около полуночи"
+    if total == 12:
+        return "около полудня"
+    part = "ночи" if total < 4 else "утра" if total < 12 else "дня" if total < 17 else "вечера"
+    return f"около {_HOURS_GEN[total % 12 or 12]} {part}"
+
+
+def _with_words(hhmm: str) -> str:
+    w = time_words(hhmm)
+    return f"{hhmm}, {w}" if w else hhmm
+
+
 class EntryChart:
     """The entry chart of one visitor: the machine's data and Sonnet's notes as they come."""
 
@@ -174,8 +199,8 @@ class EntryChart:
             till = None
         phase = f" Фаза Луны: {self.moon_phase}." if self.moon_phase else ""
         if till and now >= till:
-            return f"ЛУННЫЙ ДЕНЬ: {n % 30 + 1}-й (начался с восходом Луны в {till.strftime('%H:%M')})." + phase
-        return (f"ЛУННЫЙ ДЕНЬ: {n}-й" + (f", до восхода Луны в {till.strftime('%H:%M')}"
+            return f"ЛУННЫЙ ДЕНЬ: {n % 30 + 1}-й (начался с восходом Луны в {_with_words(till.strftime('%H:%M'))})." + phase
+        return (f"ЛУННЫЙ ДЕНЬ: {n}-й" + (f", до восхода Луны в {_with_words(till.strftime('%H:%M'))}"
                                           + ("" if till.date() == now.date() else f" ({_WD[till.weekday()]})")
                                           + f", потом {n % 30 + 1}-й" if till else "") + "." + phase)
 
@@ -266,8 +291,8 @@ class EntryChart:
 
     # ── 14.11 (owner): «чтобы он сразу ориентировался по времени, какие дома в какие часы идут»
     def hours_table(self) -> str:
-        rows = [f"дом {h['n']:>2} · {h['from']}–{h['to']}{' (уже завтра)' if h['next_day'] else ''} · {h['theme']}"
-                for h in self.hours]
+        rows = [f"дом {h['n']:>2} · {h['from']}–{h['to']}{' (уже завтра)' if h['next_day'] else ''} · "
+                f"{time_words(h['from'])} — {time_words(h['to'])} · {h['theme']}" for h in self.hours]
         return ("ЕГО СУТКИ ПО ДОМАМ (машина, по его часам; это точнее, чем «Сегодня по часам» в заметках):\n"
                 + "\n".join(rows))
 
@@ -290,8 +315,9 @@ class EntryChart:
         for i, (a, b, h) in enumerate(spans):
             if a <= minute < b:
                 nxt = spans[i + 1][2] if i + 1 < len(spans) else None
-                return (f"Сейчас у него {now.strftime('%H:%M')} — идёт {h['n']}-й дом ({h['theme']}) до {h['to']}"
-                        + (f"; следом {nxt['n']}-й ({nxt['theme']}) с {nxt['from']}" if nxt else "") + ".")
+                return (f"Сейчас у него {_with_words(now.strftime('%H:%M'))} — идёт {h['n']}-й дом ({h['theme']}) "
+                        f"до {_with_words(h['to'])}"
+                        + (f"; следом {nxt['n']}-й ({nxt['theme']}) с {_with_words(nxt['from'])}" if nxt else "") + ".")
         return f"Сейчас у него {now.strftime('%H:%M')} — сутки этой карты (от входа) уже прошли."
 
     def period_block(self) -> str:

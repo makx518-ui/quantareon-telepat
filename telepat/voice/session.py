@@ -20,7 +20,7 @@ from telepat.core.orchestrator import orchestrator
 from telepat.llm.router import ConversationUnavailableError
 
 from .deepgram import DeepgramStreamingSTT
-from .speech_text import (STOP_WORDS, drop_cliches, glue_text, is_backchannel, is_stop_only, wants_the_rest, speech_words, split_sentences,
+from .speech_text import (STOP_WORDS, drop_cliches, glue_text, is_ack_enough, is_backchannel, is_stop_only, wants_the_rest, speech_words, split_sentences,
                           thought_unfinished, thought_wait, to_spoken)
 from . import openers
 from .brain_route import BrainRouter
@@ -154,10 +154,56 @@ def _unsaid_part(planned: list[str], tail: str, heard: str) -> str:
     """09.11 (owner): what he was going to say next when he was interrupted - the rest of the answer
     after the words he really said aloud (so the next answer can go on from that very place)."""
     words = " ".join([*planned, tail or ""]).split()
-    return " ".join(words[len((heard or "").split()):]).strip()[:900]
+    cut = len((heard or "").split())
+    # 24.11 (owner's test: «…мелочам, отойди минут на десять…») - he goes on from the start of the sentence that
+    # was cut, never from a scrap of it
+    while 0 < cut < len(words) and not re.search(r"[.!?…]$", words[cut - 1]):
+        cut -= 1
+    return " ".join(words[cut:]).strip()[:900]
 
 
 logger = logging.getLogger(__name__)
+
+PSY_EVERY = max(1, int(os.getenv("TELEPAT_PSY_EVERY", "3")))     # 24.11: the background psychologist, every N turns
+_CUE_SKIP = {"сейчас", "сегодня", "завтра", "который", "которые", "просто", "вообще", "значит", "потому", "только",
+             "можно", "нужно", "будет", "делать", "говорю", "скажи", "смотри", "хорошо", "понял", "понятно", "спасибо",
+             "давай", "немного", "немножко", "сказать", "думаю", "знаешь", "такой", "такая", "такое", "этого", "этому"}
+_HEDGES = ("наверное", "может быть", "не знаю", "как бы", "вроде", "типа", "не уверен", "не уверена")
+_ABSOLUTES = ("всегда", "никогда", "должен", "должна", "обязан", "все против", "ничего не")
+
+
+def voice_cues(text: str, seconds: float, history: list[str]) -> str:
+    """24.11 (owner): the avatar hears only words - the server tells it what it can measure: pace, length,
+    hedges, «всегда / никогда / должен», the words he keeps coming back to."""
+    words = speech_words(text)
+    cues = []
+    if seconds >= 1.0 and len(words) >= 5:
+        rate = len(words) / seconds
+        if rate < 1.2:
+            cues.append("говорит медленно, с паузами — подбирает слова или ему непросто")
+        elif rate > 3.3:
+            cues.append("говорит быстро, на одном дыхании")
+    if len(words) <= 3:
+        cues.append("ответил очень коротко")
+    elif len(words) >= 45:
+        cues.append("говорит много и развёрнуто")
+    low = " " + " ".join(words) + " "
+    if sum(low.count(" " + h + " ") for h in _HEDGES) >= 2:
+        cues.append("много оговорок («наверное», «не знаю», «как бы»)")
+    hard = [a for a in _ABSOLUTES if " " + a + " " in low]
+    if hard:
+        cues.append("звучит «" + "», «".join(hard[:2]) + "»")
+    seen: dict[str, tuple[str, int]] = {}
+    for turn in history[-6:]:
+        for w in set(speech_words(turn)):
+            if len(w) >= 6 and w not in _CUE_SKIP:
+                stem = w[:5]
+                first, n = seen.get(stem, (w, 0))
+                seen[stem] = (first, n + 1)
+    again = [w for w, n in seen.values() if n >= 3][:3]
+    if again:
+        cues.append("не первый раз возвращается к: " + ", ".join(again))
+    return "; ".join(cues)
 
 
 # 15.11: an empty opener with nothing in it («Слушаю тебя.», «Я слышу тебя.», «Слушаю вас»)
@@ -338,6 +384,13 @@ class VoiceSession:
         self._speech_start_at = 0.0
         self._voice_end_at = 0.0       # when he really fell silent (by the browser detector)
         self._last_said = ""           # what the avatar said last (the meaning judge reads it)
+        # 24.11 (owner: «полноценный психолог»): the talk for the background psychologist and the voice cues
+        self._dialog: list[tuple[str, str]] = []
+        self._his_texts: list[str] = []
+        self._thought_from = 0.0       # when this thought of his began (his first speech of it)
+        self._voice_cues = ""
+        self._psy_notes = ""
+        self._psy_task: asyncio.Task | None = None
         self._decided_at = 0.0         # when the pause was judged over and the answer started
         self._opened = False           # the opening phrase was said
         self._warm_task: asyncio.Task | None = None
@@ -639,6 +692,8 @@ class VoiceSession:
             # the browser detector hears him again (faster than the recognizer's words)
             self._last_interim_at = monotonic()
             self._speech_start_at = monotonic()
+            if not self._thought_from:
+                self._thought_from = self._speech_start_at
             if self._turn_mic_from is None:            # a new thought: its voice starts here (and 0.5 s before)
                 self._turn_mic_from = max(0, self._mic_total - PCM_IN_BYTES_PER_SECOND // 2)
         elif kind == "open" and self.audio_mode == "pcm" and not self._opened:
@@ -956,6 +1011,36 @@ class VoiceSession:
                 await self.websocket.send_json({"type": "barge_in", "turn_id": self._active_turn_id})
             except Exception:
                 pass
+
+    def _note_his_turn(self, text: str, heard_at: float) -> None:
+        """24.11 (owner): «считывать человека» - what the server can measure of how he speaks, and the background
+        psychologist every few of his turns."""
+        seconds = max(0.0, heard_at - self._thought_from) if self._thought_from else 0.0
+        self._thought_from = 0.0
+        self._his_texts.append(text)
+        self._dialog.append(("он", text))
+        self._voice_cues = voice_cues(text, seconds, self._his_texts)
+        if self.audio_mode == "pcm" and len(self._his_texts) % PSY_EVERY == 0 and (
+                self._psy_task is None or self._psy_task.done()):
+            self._psy_task = asyncio.create_task(self._psy_read())
+
+    async def _psy_read(self) -> None:
+        """24.11 (owner): the background psychologist - reads the whole talk (and the chart's portrait) slowly
+        and leaves the avatar short notes: the theme under his words, feelings, what repeats, the next step."""
+        from telepat.psychology import supervisor
+        portrait = ""
+        if self._entry is not None and self._entry.notes:
+            portrait = supervisor.section(self._entry.notes, "ПСИХОЛОГИЧЕСКИЙ ПОРТРЕТ")
+        began = monotonic()
+        notes = await supervisor.read(self._dialog[-30:], portrait, self._psy_notes)
+        took = monotonic() - began
+        if notes:
+            self._psy_notes = notes
+            self._trace("psychologist notes", notes)
+        if self.owner:                         # 24.11: the board shows how fast the notes come
+            await self._send_quiet({"type": "tool", "text": (
+                f"Психолог в фоне пересмотрел разговор за {took:.0f} сек" if notes else
+                f"Психолог в фоне не ответил ({took:.0f} сек)").replace(".", ",")})
 
     def _remember_interruption(self) -> None:
         """He spoke over the live avatar: keep where it stopped (only what was really heard)."""
@@ -1368,8 +1453,14 @@ class VoiceSession:
             self._active_turn_id = turn_id
             self._decided_at = monotonic()
             self._trace(f"answer #{turn_id}" + (" glued" if glued else "") + (" after cut" if cut else ""), transcript)
+            self._note_his_turn(transcript, heard_at)
             # 15.11 (owner's first booked talk): cut by a stray word, then only «Вот.» / «угу» - the model said the
             # whole answer again from its start. Nothing new in his words: the avatar simply goes on from where it stopped.
+            if cut and cut.get("unsaid") and is_ack_enough(transcript):
+                # 24.11 (owner): «понял», «хорошо» - he has heard enough: no rest, the avatar waits for him
+                self._trace("he has heard enough (waits)", transcript)
+                await self._send_quiet({"type": "stopped", "text": transcript, "turn_id": turn_id})
+                continue
             if cut and cut.get("unsaid") and wants_the_rest(transcript):
                 self._trace("goes on after the cut", cut["unsaid"])
                 self._response_task = asyncio.create_task(
@@ -1508,6 +1599,8 @@ class VoiceSession:
                                           **({"place": self.place} if self.place else {}),
                                           **({"weather_here": self._weather_here} if self._weather_here else {}),
                                           **self._entry_meta(transcript),
+                                          **({"voice_cues": self._voice_cues} if self._voice_cues else {}),
+                                          **({"psy_notes": self._psy_notes} if self._psy_notes else {}),
                                           **({"proactive": True} if proactive else {}),
                                           **({"itog": self.talk_minutes or True} if self._itog else {})}),
                     meta)
@@ -1666,6 +1759,8 @@ class VoiceSession:
                 full = gpt_clean(to_spoken(meta.get("reply") or "")) or to_spoken(meta.get("reply") or "")
                 self._last_said = said or full
                 self._trace(f"said #{turn_id}", said or full)
+                if said or full:
+                    self._dialog.append(("ты", said or full))
                 # 13.11 (owner's board): weather and time were at hand, but he said only «Сейчас гляну»
                 # (the news needed a search) and the news never came - what was not said goes into the next
                 # telling, with the news

@@ -188,6 +188,19 @@ def wants_the_rest(text: str) -> bool:
     return is_backchannel(text) or bool(_GO_ON.match(t))
 
 
+# 24.11 (owner's test): «Понял», «Хорошо» over the avatar - he has heard enough: the avatar stops and waits,
+# it does not say the rest («угу», «ага», «да» - he listens on: the avatar goes on)
+ACK_ENOUGH = {"понял", "поняла", "понятно", "понятненько", "хорошо", "ясно", "ясненько", "ладно", "окей", "ок",
+              "спасибо", "принял", "приняла", "услышал", "услышала", "отлично", "супер", "класс"}
+
+
+def is_ack_enough(text: str) -> bool:
+    """Only «понял / хорошо / ясно» (with «брат», «да», «так»…): he has heard enough."""
+    words = speech_words(text)
+    return (any(w in ACK_ENOUGH for w in words)
+            and all(w in ACK_ENOUGH or w in BACKCHANNEL or w in ADDRESS for w in words))
+
+
 def is_stop_only(text: str) -> bool:
     """Only «stop» - «Стоп.», «Подожди.», «Нет, погоди.», «Хватит, хватит»; 23.11 (owner's test) - and a bare
     call «Брат,» over the avatar."""

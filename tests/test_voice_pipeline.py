@@ -960,3 +960,24 @@ def test_a_bare_call_and_skazhi_stop_the_avatar() -> None:
     assert any(w in STOP_WORDS for w in speech_words("Скажи, брат, что у меня вечером?"))
     assert not is_stop_only("Скажи, что у меня вечером?")
     assert is_backchannel("Верно, брат") and not is_stop_only("Верно, брат")
+
+
+def test_heard_enough_and_the_rest_from_the_sentence_start() -> None:
+    """24.11 (owner's test): «Понял» - he waits; after «угу» the rest starts at the cut sentence, not a scrap."""
+    from telepat.voice.session import _unsaid_part
+    from telepat.voice.speech_text import is_ack_enough
+    assert is_ack_enough("Понял.") and is_ack_enough("Понял, брат.") and is_ack_enough("Хорошо")
+    assert not is_ack_enough("угу") and not is_ack_enough("Понял. А что вечером?")
+    planned = ["Раздражение к вечеру ложится на картину.", "Если заметишь, что цепляешься к мелочам, отойди в тишину."]
+    rest = _unsaid_part(planned, "", "Раздражение к вечеру ложится на картину. Если заметишь, что цепляешься к")
+    assert rest.startswith("Если заметишь")
+
+
+def test_voice_cues_hear_pace_absolutes_and_returns() -> None:
+    """24.11 (owner): the avatar hears only words - the server tells it how he speaks."""
+    from telepat.voice.session import voice_cues
+    h = ["Опять на работе завал, всё на мне", "Не знаю, наверное устал. На работе опять",
+         "Работа меня выматывает, я должен всё тянуть"]
+    cues = voice_cues(h[-1], 6.0, h)
+    assert "медленно" in cues and "должен" in cues and "работ" in cues
+    assert "коротко" in voice_cues("Да", 1.2, h) and "медленно" not in voice_cues("Да", 1.2, h)

@@ -382,7 +382,10 @@ def _start_chart_at_entry(user_id: str, body: dict) -> None:
         if not user_id or not entry_notes.enabled():
             return
         place = {"city": str(body.get("place") or "")[:60], "tz": str(body.get("tz") or "")[:60] or None}
-        lat, lon = body.get("vlat", body.get("lat")), body.get("vlon", body.get("lon"))
+        # 24.11 (owner, VPN test): the wheel's place first (the browser's), the saved point only without it
+        lat, lon = body.get("lat", body.get("vlat")), body.get("lon", body.get("vlon"))
+        if lat in (None, "") or lon in (None, ""):
+            lat, lon = body.get("vlat"), body.get("vlon")
         if lat is None or lon is None:
             return
         place["lat"], place["lon"] = float(lat), float(lon)
