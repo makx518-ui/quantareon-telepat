@@ -95,6 +95,13 @@ _HOURS_GEN = ("полуночи", "часа", "двух", "трёх", "четы�
               "одиннадцати", "полудня")
 
 
+def _without_period(notes: str) -> str:
+    """The notes without section 10 (week and month) - with a line saying where it is."""
+    return re.sub(r"^## 10\.[^\n]*\n.*?(?=^## |\Z)",
+                  "## 10. СЦЕНАРИЙ НЕДЕЛИ И МЕСЯЦА\n(придёт, когда он сам спросит о будущем: «что дальше», «на неделе», "
+                  "«в декабре», «перспектива»)\n\n", notes, flags=re.M | re.S)
+
+
 def time_words(hhmm: str) -> str:
     """24.11 (owner: «три минуты двенадцатого» вместо 23:03) - the time as the avatar says it, ready:
     «23:03» -> «около одиннадцати вечера». The model never converts the digits itself."""
@@ -276,7 +283,9 @@ class EntryChart:
                        f"готова: Сонет прочитал все {n} разделов, они у тебя выше.")
 
     # ── the knowledge given to the avatar on every turn
-    def prompt_block(self, owner: bool = False) -> str:
+    def prompt_block(self, owner: bool = False, with_period: bool = True) -> str:
+        """24.11 (owner's test: dates of the month in every answer about his nerves) - the week and month section
+        goes to the avatar only when he asks about the future (with_period)."""
         stage = self._stage_block(owner)
         if not self.notes and not self.srok:
             return stage
@@ -284,7 +293,8 @@ class EntryChart:
         parts = [stage, f"Небо секунды его входа: {local.strftime('%d.%m.%Y %H:%M')}, {self.place.get('city') or 'его город'}. "
                         "Это его состояние сейчас, а не биография; всё — гипотезы для проверки."]
         if self.notes:
-            parts.append(self.notes + ("" if self.state == "ready" else "\n(заметки ещё дописываются)"))
+            notes = self.notes if with_period else _without_period(self.notes)
+            parts.append(notes + ("" if self.state == "ready" else "\n(заметки ещё дописываются)"))
         if self.hours:
             parts.append(self.hours_table())
         return "\n\n".join(parts)
@@ -727,7 +737,8 @@ def _minutes(hhmm: str) -> int:
     return int(h) * 60 + int(m)
 
 
-_PERIOD = re.compile(r"недел|месяц|месяч|период|перспектив|декабр|январ|ближайш|на днях|что (меня )?ждёт|"
+_PERIOD = re.compile(r"недел|месяц|месяч|период|перспектив|декабр|январ|ближайш|на днях|что (меня )?ждёт|впереди|"
+                     r"что дальше|нов(ый|ого|ому) год|до конца года|"
                      r"что будет|\d{1,2}[-–]?(го|е|ое)? (ноябр|декабр)|числ", re.I)
 
 

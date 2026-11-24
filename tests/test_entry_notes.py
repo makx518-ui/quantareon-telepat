@@ -620,3 +620,13 @@ def test_the_background_psychologist_and_voice_cues_reach_the_avatar():
     text = "\n".join(str(m["content"]) for m in build_chat_messages(ctx))
     assert "ЗАМЕТКИ ТВОЕГО ВНУТРЕННЕГО СУПЕРВИЗОРА" in text and "боится не справиться" in text
     assert "КАК ОН СЕЙЧАС ГОВОРИЛ" in text and "говорит медленно" in text
+
+
+def test_week_and_month_only_when_he_asks_about_the_future():
+    """24.11 (owner's test: dates in every answer about his nerves) - section 10 only on a question about the future."""
+    c = E.EntryChart(datetime(2026, 11, 23, 5, 46, tzinfo=timezone.utc), PLACE)
+    c.state, c.notes = "ready", "## 9. РАССКАЗ О ДНЕ\nрассказ\n## 10. СЦЕНАРИЙ НЕДЕЛИ И МЕСЯЦА\n8 декабря тяжело\n## 11. ПОРТРЕТ\nx"
+    calm = c.prompt_block(with_period=False)
+    assert "8 декабря" not in calm and "## 11. ПОРТРЕТ" in calm and "сам спросит о будущем" in calm
+    assert "8 декабря" in c.prompt_block(with_period=True)
+    assert E.wants_period("Хочу понять, что в перспективе") and not E.wants_period("Нагрузка большая, нервы")
