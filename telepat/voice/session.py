@@ -1031,12 +1031,16 @@ class VoiceSession:
         portrait = ""
         if self._entry is not None and self._entry.notes:
             portrait = supervisor.section(self._entry.notes, "ПСИХОЛОГИЧЕСКИЙ ПОРТРЕТ")
+        began = monotonic()
         notes = await supervisor.read(self._dialog[-30:], portrait, self._psy_notes)
+        took = monotonic() - began
         if notes:
             self._psy_notes = notes
             self._trace("psychologist notes", notes)
-            if self.owner:
-                await self._send_quiet({"type": "tool", "text": "Психолог в фоне пересмотрел разговор"})
+        if self.owner:                         # 24.11: the board shows how fast the notes come
+            await self._send_quiet({"type": "tool", "text": (
+                f"Психолог в фоне пересмотрел разговор за {took:.0f} сек" if notes else
+                f"Психолог в фоне не ответил ({took:.0f} сек)").replace(".", ",")})
 
     def _remember_interruption(self) -> None:
         """He spoke over the live avatar: keep where it stopped (only what was really heard)."""
