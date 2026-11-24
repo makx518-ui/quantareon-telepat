@@ -1030,3 +1030,18 @@ def test_a_ready_chart_does_not_wait() -> None:
     session._entry = Chart()
     asyncio.run(session._wait_for_chart_start())
     assert not [m for m in websocket.messages if m.get("type") == "chart_wait"]
+
+
+def test_by_default_the_avatar_greets_at_once_without_waiting_for_the_chart() -> None:
+    """24.11 (owner): the greeting comes at once; the chart comes while they talk."""
+    import telepat.voice.session as voice_session
+
+    class Chart:
+        state, done = "reading", 0
+
+    assert voice_session.CHART_START_SECTIONS == 0
+    websocket = _FakeVoiceWebSocket()
+    session = VoiceSession(websocket, user_id="u", session_id="s", language="ru")
+    session._entry = Chart()
+    asyncio.run(session._wait_for_chart_start())
+    assert not [m for m in websocket.messages if m.get("type") == "chart_wait"] and session._holding is False

@@ -169,7 +169,9 @@ def entry_notes_wants_period(text: str) -> bool:
     from telepat.astro import entry_notes
     return entry_notes.wants_period(text or "")
 
-CHART_START_SECTIONS = int(os.getenv("TELEPAT_CHART_START_SECTIONS", "3"))   # 24.11: intention, karma, Moon
+# 24.11 (owner: «он же приветствует, когда я захожу, и разговор начинается») - the avatar greets at once and talks
+# as a psychologist while the chart comes; no waiting (0). The wait is kept only as an option.
+CHART_START_SECTIONS = int(os.getenv("TELEPAT_CHART_START_SECTIONS", "0"))
 CHART_WAIT_MAX = float(os.getenv("TELEPAT_CHART_WAIT_MAX", "300"))           # never wait longer than 5 minutes
 PSY_EVERY = max(1, int(os.getenv("TELEPAT_PSY_EVERY", "1")))   # 24.11 (owner): from his first turn, every turn     # 24.11: the background psychologist, every N turns
 _CUE_SKIP = {"сейчас", "сегодня", "завтра", "который", "которые", "просто", "вообще", "значит", "потому", "только",
