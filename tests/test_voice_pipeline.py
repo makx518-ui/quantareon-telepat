@@ -981,3 +981,52 @@ def test_voice_cues_hear_pace_absolutes_and_returns() -> None:
     cues = voice_cues(h[-1], 6.0, h)
     assert "медленно" in cues and "должен" in cues and "работ" in cues
     assert "коротко" in voice_cues("Да", 1.2, h) and "медленно" not in voice_cues("Да", 1.2, h)
+
+
+def test_the_talk_waits_for_the_first_chart_sections_and_the_clock_moves(monkeypatch) -> None:
+    """24.11 (owner): the avatar starts when intention, karma and Moon are written; the paid time starts then."""
+    import telepat.voice.session as voice_session
+    from datetime import datetime, timedelta, timezone
+
+    class Chart:
+        state, done = "reading", 0
+
+    monkeypatch.setattr(voice_session, "CHART_START_SECTIONS", 3)
+    websocket = _FakeVoiceWebSocket()
+    session = VoiceSession(websocket, user_id="u", session_id="s", language="ru")
+    session._entry = Chart()
+    end = datetime.now(timezone.utc) + timedelta(minutes=10)
+    session.talk_until = end
+
+    async def run():
+        async def write():
+            for _ in range(3):
+                await asyncio.sleep(0.4)
+                session._entry.done += 1
+        writer = asyncio.create_task(write())
+        holding_seen = []
+        waiter = asyncio.create_task(session._wait_for_chart_start())
+        await asyncio.sleep(0.2)
+        holding_seen.append(session._holding)
+        await waiter
+        await writer
+        return holding_seen
+
+    holding = asyncio.run(run())
+    assert holding == [True] and session._holding is False
+    assert session.talk_until > end                       # the paid time moved by the wait
+    kinds = [m.get("state") for m in websocket.messages if m.get("type") == "chart_wait"]
+    assert kinds == ["start", "done"]
+
+
+def test_a_ready_chart_does_not_wait() -> None:
+    import telepat.voice.session as voice_session
+
+    class Chart:
+        state, done = "ready", 12
+
+    websocket = _FakeVoiceWebSocket()
+    session = VoiceSession(websocket, user_id="u", session_id="s", language="ru")
+    session._entry = Chart()
+    asyncio.run(session._wait_for_chart_start())
+    assert not [m for m in websocket.messages if m.get("type") == "chart_wait"]
