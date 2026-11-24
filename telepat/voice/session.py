@@ -7,7 +7,7 @@ import os
 import re
 
 import httpx
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from time import monotonic
 from uuid import uuid4
 
@@ -164,7 +164,14 @@ def _unsaid_part(planned: list[str], tail: str, heard: str) -> str:
 
 logger = logging.getLogger(__name__)
 
-PSY_EVERY = max(1, int(os.getenv("TELEPAT_PSY_EVERY", "3")))     # 24.11: the background psychologist, every N turns
+
+def entry_notes_wants_period(text: str) -> bool:
+    from telepat.astro import entry_notes
+    return entry_notes.wants_period(text or "")
+
+CHART_START_SECTIONS = int(os.getenv("TELEPAT_CHART_START_SECTIONS", "3"))   # 24.11: intention, karma, Moon
+CHART_WAIT_MAX = float(os.getenv("TELEPAT_CHART_WAIT_MAX", "300"))           # never wait longer than 5 minutes
+PSY_EVERY = max(1, int(os.getenv("TELEPAT_PSY_EVERY", "1")))   # 24.11 (owner): from his first turn, every turn     # 24.11: the background psychologist, every N turns
 _CUE_SKIP = {"сейчас", "сегодня", "завтра", "который", "которые", "просто", "вообще", "значит", "потому", "только",
              "можно", "нужно", "будет", "делать", "говорю", "скажи", "смотри", "хорошо", "понял", "понятно", "спасибо",
              "давай", "немного", "немножко", "сказать", "думаю", "знаешь", "такой", "такая", "такое", "этого", "этому"}
@@ -391,6 +398,8 @@ class VoiceSession:
         self._voice_cues = ""
         self._psy_notes = ""
         self._psy_task: asyncio.Task | None = None
+        self._holding = False          # 24.11: the chart's first sections are not written yet - his words wait
+        self._opening_task: asyncio.Task | None = None
         self._decided_at = 0.0         # when the pause was judged over and the answer started
         self._opened = False           # the opening phrase was said
         self._warm_task: asyncio.Task | None = None
@@ -545,7 +554,7 @@ class VoiceSession:
         current = asyncio.current_task()
         tasks = [
             task
-            for task in (self._response_task, self._processor_task)
+            for task in (self._response_task, self._processor_task, self._opening_task, self._psy_task)
             if task is not None and task is not current
         ]
 
@@ -721,16 +730,8 @@ class VoiceSession:
                 from telepat.astro import entry_notes as _en
                 test = await _en.owner_test_chart()
             self._start_entry_chart(paid=self.talk_until is not None, preset=test)
-            if self.talk_until is not None and self._talk_timer is None:
-                self._talk_timer = asyncio.create_task(self._watch_the_clock())
-            await self._say_fixed(text, self._turn_language())
-            # 09.11 (owner): while he hears the greeting, Sonnet reads (and caches) its description
-            # 12.11: only when the owner's switch is on Sonnet
-            from telepat.core import avatar_brain
-            if await avatar_brain.get_brain() == "sonnet":
-                from telepat.llm import openrouter
-                warm = asyncio.create_task(openrouter.warm(owner=self.owner))
-                self._warm_task = warm
+            # 24.11: the wait for the chart runs aside - the browser's messages (his microphone) keep flowing
+            self._opening_task = asyncio.create_task(self._open_after_chart(text))
         elif kind == "ping":
             await self.websocket.send_json({"type": "pong"})
         elif kind == "playback_end":
@@ -1012,6 +1013,48 @@ class VoiceSession:
             except Exception:
                 pass
 
+    async def _open_after_chart(self, text: str) -> None:
+        """The greeting once the chart's first sections are there; the paid clock starts with it."""
+        try:
+            await self._wait_for_chart_start()
+            if self._closed:
+                return
+            if self.talk_until is not None and self._talk_timer is None:
+                self._talk_timer = asyncio.create_task(self._watch_the_clock())
+            await self._say_fixed(text, self._turn_language())
+            # 09.11 (owner): while he hears the greeting, Sonnet reads (and caches) its description
+            # 12.11: only when the owner's switch is on Sonnet
+            from telepat.core import avatar_brain
+            if await avatar_brain.get_brain() == "sonnet":
+                from telepat.llm import openrouter
+                self._warm_task = asyncio.create_task(openrouter.warm(owner=self.owner))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Opening after the chart failed")
+
+    async def _wait_for_chart_start(self) -> None:
+        """24.11 (owner): «аватар включается, когда пришли первые разделы карты; 10 минут — с его включения».
+        Until the chart's first sections (intention, karma, Moon) are written, the page shows «Готовлю вашу карту…»,
+        his words wait, and the paid time is moved by the wait."""
+        chart = self._entry
+        if chart is None or chart.state in ("ready", "failed") or chart.done >= CHART_START_SECTIONS:
+            return
+        self._holding = True
+        began = monotonic()
+        await self._send_quiet({"type": "chart_wait", "state": "start"})
+        try:
+            while monotonic() - began < CHART_WAIT_MAX and not self._closed:
+                if chart.state in ("ready", "failed") or chart.done >= CHART_START_SECTIONS:
+                    break
+                await asyncio.sleep(1.0)
+        finally:
+            self._holding = False
+            waited = monotonic() - began
+            if self.talk_until is not None:
+                self.talk_until = self.talk_until + timedelta(seconds=waited)
+            await self._send_quiet({"type": "chart_wait", "state": "done", "seconds": round(waited)})
+
     def _note_his_turn(self, text: str, heard_at: float) -> None:
         """24.11 (owner): «считывать человека» - what the server can measure of how he speaks, and the background
         psychologist every few of his turns."""
@@ -1186,7 +1229,7 @@ class VoiceSession:
                 return {"astro_now": entry_notes.no_chart_block(self.owner) + self._clock_tail()}
             return {}
         out = {"astro_now": self._entry.live_line(owner=self.owner) + self._clock_tail()}
-        block = self._entry.prompt_block(owner=self.owner)
+        block = self._entry.prompt_block(owner=self.owner, with_period=entry_notes_wants_period(transcript))
         if block:
             out["astro_notes"] = block
         from telepat.astro import entry_notes
@@ -1342,6 +1385,8 @@ class VoiceSession:
         while not self._closed:
             transcript, turn_language, turn_id = await self._transcripts.get()
             heard_at = self._heard_at.pop(turn_id, monotonic())
+            if self._holding:                  # 24.11: «Готовлю вашу карту…» - the talk has not begun yet
+                continue
 
             # 0. said over the avatar (09.11 owner): a nod is not a turn; a stop word stops him at once
             preparing = self._response_task is not None and not self._response_task.done()
