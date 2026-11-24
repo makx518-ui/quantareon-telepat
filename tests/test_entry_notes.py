@@ -287,7 +287,7 @@ def test_his_day_by_houses_and_the_house_now():
     c = E.EntryChart(datetime(2026, 11, 14, 3, 51, tzinfo=timezone.utc), PLACE)
     c.hours = E.house_hours(HOURS_POLKA)
     assert [h["n"] for h in c.hours] == [1, 8, 9, 10] and c.hours[3]["next_day"]
-    assert "дом  9 · 20:49–01:08 · дальний путь" in c.hours_table()
+    assert "дом  9 · 20:49–01:08 · около девяти вечера — около часа ночи · дальний путь" in c.hours_table()
     at = lambda iso: c.house_now(datetime.fromisoformat(iso))
     assert "идёт 1-й дом" in at("2026-11-14T04:30:00+00:00")          # 08:30 Izhevsk
     assert "идёт 9-й дом" in at("2026-11-14T20:30:00+00:00")          # 00:30 - over midnight
@@ -414,9 +414,9 @@ def test_lunar_day_comes_from_the_machine_and_changes_at_moonrise(monkeypatch):
     asyncio.run(c._run(notify))
     assert c.lunar_day == 14 and "14-й; идёт до восхода Луны пн 23.11 14:37, затем 15-й" in sent["block"]
     before = c.lunar_line(datetime(2026, 11, 22, 12, 30, tzinfo=timezone.utc))
-    assert before == "ЛУННЫЙ ДЕНЬ: 14-й, до восхода Луны в 14:37 (пн), потом 15-й."
+    assert before == "ЛУННЫЙ ДЕНЬ: 14-й, до восхода Луны в 14:37, около трёх дня (пн), потом 15-й."
     after = c.lunar_line(datetime(2026, 11, 23, 11, 0, tzinfo=timezone.utc))
-    assert after == "ЛУННЫЙ ДЕНЬ: 15-й (начался с восходом Луны в 14:37)."
+    assert after == "ЛУННЫЙ ДЕНЬ: 15-й (начался с восходом Луны в 14:37, около трёх дня)."
     assert "ЛУННЫЙ ДЕНЬ: 14-й" in c.live_line(owner=True) or "ЛУННЫЙ ДЕНЬ" in c.live_line(owner=True)
     assert E.EntryChart(c.moment, PLACE).lunar_line() == ""                 # no machine number - no line
     snap = c.snapshot()

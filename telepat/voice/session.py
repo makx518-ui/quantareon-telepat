@@ -20,7 +20,7 @@ from telepat.core.orchestrator import orchestrator
 from telepat.llm.router import ConversationUnavailableError
 
 from .deepgram import DeepgramStreamingSTT
-from .speech_text import (STOP_WORDS, drop_cliches, glue_text, is_backchannel, is_stop_only, wants_the_rest, speech_words, split_sentences,
+from .speech_text import (STOP_WORDS, drop_cliches, glue_text, is_ack_enough, is_backchannel, is_stop_only, wants_the_rest, speech_words, split_sentences,
                           thought_unfinished, thought_wait, to_spoken)
 from . import openers
 from .brain_route import BrainRouter
@@ -154,7 +154,12 @@ def _unsaid_part(planned: list[str], tail: str, heard: str) -> str:
     """09.11 (owner): what he was going to say next when he was interrupted - the rest of the answer
     after the words he really said aloud (so the next answer can go on from that very place)."""
     words = " ".join([*planned, tail or ""]).split()
-    return " ".join(words[len((heard or "").split()):]).strip()[:900]
+    cut = len((heard or "").split())
+    # 24.11 (owner's test: «…мелочам, отойди минут на десять…») - he goes on from the start of the sentence that
+    # was cut, never from a scrap of it
+    while 0 < cut < len(words) and not re.search(r"[.!?…]$", words[cut - 1]):
+        cut -= 1
+    return " ".join(words[cut:]).strip()[:900]
 
 
 logger = logging.getLogger(__name__)
@@ -1370,6 +1375,11 @@ class VoiceSession:
             self._trace(f"answer #{turn_id}" + (" glued" if glued else "") + (" after cut" if cut else ""), transcript)
             # 15.11 (owner's first booked talk): cut by a stray word, then only «Вот.» / «угу» - the model said the
             # whole answer again from its start. Nothing new in his words: the avatar simply goes on from where it stopped.
+            if cut and cut.get("unsaid") and is_ack_enough(transcript):
+                # 24.11 (owner): «понял», «хорошо» - he has heard enough: no rest, the avatar waits for him
+                self._trace("he has heard enough (waits)", transcript)
+                await self._send_quiet({"type": "stopped", "text": transcript, "turn_id": turn_id})
+                continue
             if cut and cut.get("unsaid") and wants_the_rest(transcript):
                 self._trace("goes on after the cut", cut["unsaid"])
                 self._response_task = asyncio.create_task(

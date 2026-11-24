@@ -960,3 +960,14 @@ def test_a_bare_call_and_skazhi_stop_the_avatar() -> None:
     assert any(w in STOP_WORDS for w in speech_words("Скажи, брат, что у меня вечером?"))
     assert not is_stop_only("Скажи, что у меня вечером?")
     assert is_backchannel("Верно, брат") and not is_stop_only("Верно, брат")
+
+
+def test_heard_enough_and_the_rest_from_the_sentence_start() -> None:
+    """24.11 (owner's test): «Понял» - he waits; after «угу» the rest starts at the cut sentence, not a scrap."""
+    from telepat.voice.session import _unsaid_part
+    from telepat.voice.speech_text import is_ack_enough
+    assert is_ack_enough("Понял.") and is_ack_enough("Понял, брат.") and is_ack_enough("Хорошо")
+    assert not is_ack_enough("угу") and not is_ack_enough("Понял. А что вечером?")
+    planned = ["Раздражение к вечеру ложится на картину.", "Если заметишь, что цепляешься к мелочам, отойди в тишину."]
+    rest = _unsaid_part(planned, "", "Раздражение к вечеру ложится на картину. Если заметишь, что цепляешься к")
+    assert rest.startswith("Если заметишь")
