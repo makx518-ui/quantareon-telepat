@@ -1,0 +1,43 @@
+name: Anam - create avatar (preserve, no zoom)
+
+# One-off: uploads tools/anam/avatar-stars-2811-square.png to Anam with imageProcessing=preserve
+# (no crop / zoom / outpaint), model cara-4. Prints the new avatar ID. Secrets are only read, never changed.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['tools/anam/avatar-stars-2811-square.png', '.github/workflows/anam-create-avatar.yml']
+
+jobs:
+  create:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create avatar
+        env:
+          ANAM_API_KEY: ${{ secrets.ANAM_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request, uuid
+          key = os.environ.get("ANAM_API_KEY", "").strip().strip('"').strip("'")
+          if key.startswith("ANAM_API_KEY="):
+              key = key.split("=", 1)[1].strip()
+          assert key, "ANAM_API_KEY secret is empty"
+          img = open("tools/anam/avatar-stars-2811-square.png", "rb").read()
+          b = uuid.uuid4().hex
+          parts = []
+          for k, v in (("displayName", "Quantareon Avatar Stars 2811 preserve"), ("imageProcessing", "preserve"), ("avatarModel", "cara-4")):
+              parts.append(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
+          parts.append(f'--{b}\r\nContent-Disposition: form-data; name="imageFile"; filename="avatar.png"\r\nContent-Type: image/png\r\n\r\n'.encode() + img + b"\r\n")
+          parts.append(f"--{b}--\r\n".encode())
+          req = urllib.request.Request("https://api.anam.ai/v1/avatars", data=b"".join(parts), method="POST",
+                                       headers={"Authorization": f"Bearer {key}", "Content-Type": f"multipart/form-data; boundary={b}"})
+          try:
+              with urllib.request.urlopen(req, timeout=300) as r:
+                  data = json.load(r)
+          except urllib.error.HTTPError as e:
+              print("HTTP", e.code, e.read().decode()[:2000]); raise SystemExit(1)
+          print("NEW_AVATAR_ID=" + str(data.get("id")))
+          print("displayName:", data.get("displayName"), "| activeVersion:", data.get("activeVersion"))
+          print("imageUrl:", data.get("imageUrl"))
+          PY
