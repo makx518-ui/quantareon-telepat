@@ -37,7 +37,12 @@ CALM_AVATAR_ID = "f28f802d-dac3-4535-9aad-5279f5b8dff7"   # 07.11: same approved
 # idle eyes - was made but never put on the page (it still had 08.11 «ctint» with a slight smile and an idle
 # reference that squinted). Same framing. Before: d8d70535-95d1-45bc-88ac-fc03ca728955 (08.11 ctint)
 WIDE_AVATAR_ID = "eea104cb-a45b-465e-9795-ba5a7641ec93"
-LOOKS = {"default": DEFAULT_AVATAR_ID, "calm": CALM_AVATAR_ID, "green": GREEN_AVATAR_ID, "green-wide": GREEN_WIDE_AVATAR_ID,
+# 29.11 (owner): the NEW avatar - the short-neck photo on a plain dark-blue sky, no wheel, gold collar triangle
+# with QUANTAREON; uploaded with imageProcessing=preserve (the 1152x1152 square, our 3:2 frame in rows 128..896).
+# The site draws its twinkling stars and the circling zodiac figures over the sky (cabinet-avatar-stars.js).
+# On 28.11 all the older avatars above were deleted in Anam (their IDs stay here only as history).
+STARS_AVATAR_ID = "f9915d8a-c687-4137-b522-a56be31798fd"
+LOOKS = {"stars": STARS_AVATAR_ID, "default": DEFAULT_AVATAR_ID, "calm": CALM_AVATAR_ID, "green": GREEN_AVATAR_ID, "green-wide": GREEN_WIDE_AVATAR_ID,
          "green-clean": GREEN_CLEAN_AVATAR_ID, "natural": NATURAL_AVATAR_ID, "wide": WIDE_AVATAR_ID}
 DEFAULT_MODEL = "cara-4"
 
