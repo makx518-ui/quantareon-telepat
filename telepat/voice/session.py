@@ -726,11 +726,22 @@ class VoiceSession:
                 async def know_weather() -> None:
                     self._weather_here = await world.here_now(self._here())
                 self._weather_task = asyncio.create_task(know_weather())
-            # 23.11 (owner): on his page the chart is only the one his «Тест» made (no chart without a press)
+            # 29.11 (owner): «кнопку убираем, ставим напрямую» - no «Тест» any more: on his page the chart is
+            # made by itself at the start of the day's first talk (that second, at his home, Ижевск); Sonnet
+            # reads it once, the day's next talks take the same reading
             test = None
             if self.owner:
                 from telepat.astro import entry_notes as _en
                 test = await _en.owner_test_chart()
+                try:
+                    from zoneinfo import ZoneInfo
+                    tz = ZoneInfo(OWNER_HOME["tz"])
+                    if test is not None and test.moment.astimezone(tz).date() != datetime.now(tz).date():
+                        test = None                          # yesterday's chart: today gets its own
+                except Exception:
+                    pass
+                if test is None and _en.enabled():
+                    test = await _en.owner_test_start({k: OWNER_HOME[k] for k in ("city", "lat", "lon", "tz")})
             self._start_entry_chart(paid=self.talk_until is not None, preset=test)
             # 24.11: the wait for the chart runs aside - the browser's messages (his microphone) keep flowing
             self._opening_task = asyncio.create_task(self._open_after_chart(text))
@@ -1182,7 +1193,7 @@ class VoiceSession:
         if self.owner:
             # 23.11 (owner): «карта только по кнопке Тест» - his page never counts a chart by itself
             if preset is None:
-                board("нет — нажми «Тест» на панели: карта посчитается на секунду нажатия, по месту от браузера")
+                board("нет — не получилось посчитать карту (сервер не дал места или времени)")
                 return
             self._entry = preset
             where = None
