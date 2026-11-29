@@ -145,15 +145,12 @@ BACKCHANNEL = {
     "вот",   # 15.11 (owner's first booked talk): «Вот.» said over him stopped the answer and it began again
 }
 ADDRESS = {"брат", "братан", "братишка", "дружище", "друг", "влад"}
+# 29.11 (owner): «только явные: стоп, стой, подожди, погоди, остановись, дай подумать. Всё. Остальные слова как
+# слова» - nothing else stops him or makes him wait («смотри», «посмотри», «слушай», «скажи», «хватит» are words)
 STOP_WORDS = {
-    "стоп", "подожди", "подождите", "погоди", "погодите", "постой", "постойте", "стой", "стойте",
-    "хватит", "достаточно", "секунду", "секундочку", "минутку", "тихо", "тише", "замолчи",
-    "остановись", "перестань",
-    # 09.11 (owner): «Подожди, брат, послушай» - he takes the floor
-    "слушай", "слушайте", "послушай", "послушайте", "минуточку", "смотри", "смотрите", "посмотри",
-    # 23.11 (owner's test: «Скажи, брат…» did not stop him) - the start of his own question
-    "скажи", "скажите",
+    "стоп", "стой", "стойте", "подожди", "подождите", "погоди", "погодите", "остановись", "остановитесь",
 }
+_THINK_STOP = re.compile(r"\bдай(?:те)? подумать\b")
 # words that may go with a stop word and still mean only «stop» («нет, стоп», «так, подожди»)
 _STOP_COMPANY = {"нет", "ну", "так", "пожалуйста", "одну", "давай", "ой", "все", "минуту", "брат",
                  "дружище", "ка", "меня", "ты", "братан", "братишка", "друг", "влад"}
@@ -202,11 +199,8 @@ def is_ack_enough(text: str) -> bool:
 
 
 def is_stop_only(text: str) -> bool:
-    """Only «stop» - «Стоп.», «Подожди.», «Нет, погоди.», «Хватит, хватит»; 23.11 (owner's test) - and a bare
-    call «Брат,» over the avatar."""
-    words = speech_words(text)
-    if words and all(w in ADDRESS for w in words):
-        return True
+    """Only «stop» - «Стоп.», «Подожди.», «Нет, погоди, брат», «Дай подумать» (29.11: nothing else)."""
+    words = speech_words(_THINK_STOP.sub("стоп", " ".join(speech_words(text))))
     return (any(w in STOP_WORDS for w in words)
             and all(w in STOP_WORDS or w in BACKCHANNEL or w in _STOP_COMPANY for w in words))
 

@@ -953,11 +953,15 @@ def test_voice_waits_for_a_slow_yandex_as_the_old_avatar(monkeypatch) -> None:
     assert len(calls) == 1 and not [m for m in websocket.messages if m.get("type") == "tts"]
 
 
-def test_a_bare_call_and_skazhi_stop_the_avatar() -> None:
+def test_only_clear_stop_words_stop_the_avatar() -> None:
     """23.11 (owner's test): «Скажи,», «Брат,», «брат, подожди» over the avatar stop him; «Верно, брат» is a nod."""
     from telepat.voice.speech_text import STOP_WORDS, is_backchannel, is_stop_only, speech_words
-    assert is_stop_only("Брат,") and is_stop_only("брат, подожди.") and is_stop_only("Скажи,")
-    assert any(w in STOP_WORDS for w in speech_words("Скажи, брат, что у меня вечером?"))
+    # 29.11 (owner): only «стоп, стой, подожди, погоди, остановись, дай подумать» - «Посмотри.», «Скажи,»,
+    # «Брат,», «Хватит» are plain words
+    assert is_stop_only("брат, подожди.") and is_stop_only("Стоп.") and is_stop_only("Дай подумать, брат")
+    assert not is_stop_only("Посмотри.") and not is_stop_only("Скажи,") and not is_stop_only("Брат,")
+    assert not is_stop_only("Хватит") and not is_stop_only("Смотри, дружище.")
+    assert not any(w in STOP_WORDS for w in speech_words("Скажи, брат, что у меня вечером?"))
     assert not is_stop_only("Скажи, что у меня вечером?")
     assert is_backchannel("Верно, брат") and not is_stop_only("Верно, брат")
 

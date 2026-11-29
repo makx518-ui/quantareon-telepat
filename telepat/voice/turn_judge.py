@@ -63,11 +63,10 @@ JUDGE_TIMEOUT = _seconds("TELEPAT_TURN_JUDGE_TIMEOUT", 1.3)
 JUDGE_HEDGE_AFTER = _seconds("TELEPAT_TURN_JUDGE_HEDGE_AFTER", 0.5)
 
 # 1. his own word: he asked for time
+# 29.11 (owner): only the clear ones - «стоп, стой, подожди, погоди, остановись, дай подумать»
 _THINK_PHRASES = (
-    "дай подумать", "дай подумаю", "надо подумать", "нужно подумать", "сейчас подумаю", "я подумаю",
-    "дай соображу", "дай сообразить", "сейчас соображу", "дай вспомнить", "сейчас вспомню",
-    "подожди", "подождите", "погоди", "погодите", "постой", "постойте", "секунду", "секундочку",
-    "минутку", "минуточку", "одну минуту", "слушай", "послушай", "послушайте", "смотри",
+    "стоп", "стой", "стойте", "подожди", "подождите", "погоди", "погодите", "остановись", "остановитесь",
+    "дай подумать", "дайте подумать",
 )
 # words after the request that do not change it («Подожди, брат», «Дай подумать, пожалуйста»)
 _THINK_TAIL_SKIP = {"брат", "дружище", "пожалуйста", "ну", "так", "ка", "меня", "немного",
@@ -80,8 +79,7 @@ def asks_for_time(text: str) -> bool:
     while words and words[-1] in _THINK_TAIL_SKIP and len(words) > 1:
         words = words[:-1]
     tail = " ".join(words[-3:])
-    return any(tail == p or tail.endswith(" " + p) for p in _THINK_PHRASES) or \
-        (bool(words) and words[-1] == "минуту" and len(words) <= 3)
+    return any(tail == p or tail.endswith(" " + p) for p in _THINK_PHRASES)
 
 
 def obviously_broken(text: str) -> bool:
