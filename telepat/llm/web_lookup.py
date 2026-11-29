@@ -101,3 +101,23 @@ async def look_up(query: str) -> str | None:
     if not text or text.upper().startswith("НЕТ"):
         return None
     return text[:1500]
+
+
+# 29.11 (owner): «интернет только по запросу пользователя» - a mark runs only when his own words asked for it
+_ASK_WEB = re.compile(r"найд|поищ|ищи|поиск|интернет|загугл|погугл|новост|узнай|выясн", re.I)
+
+
+def asked_for(kind: str, his_words: str) -> bool:
+    """Did his words ask for this kind of look-up? The sky is ours (no internet) and always allowed."""
+    if kind == "sky":
+        return True
+    from telepat.llm import world
+    t = his_words or ""
+    if kind == "weather":
+        return bool(world._WEATHER_WORDS.search(t))
+    if kind == "time":
+        return bool(world._TIME_WORDS.search(t))
+    if kind == "rate":
+        return bool(world._RATE_WORDS.search(t))
+    return bool(_ASK_WEB.search(t))
+

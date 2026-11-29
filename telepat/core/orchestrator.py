@@ -305,7 +305,7 @@ class Orchestrator:
             if isinstance((request.metadata or {}).get("found"), list):
                 context.response_style["found"] = request.metadata["found"]
             for key in ("place", "weather_here", "known",    # 12.11 (owner): where he is, the weather there
-                        "astro_notes", "astro_days", "astro_now"):            # 13.11 (owner): the entry chart, quiet knowledge
+                        "astro_notes", "astro_days", "astro_now", "day_ready"):            # 13.11 (owner): the entry chart, quiet knowledge
                 if (request.metadata or {}).get(key):
                     context.response_style[key] = request.metadata[key]
             if (request.metadata or {}).get("proactive"):

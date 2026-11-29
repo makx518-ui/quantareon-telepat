@@ -83,15 +83,8 @@ _LINK_WORDS = {
 
 # Words after which a person nearly always continues - they outweigh the full stop
 # that recognition puts at the end of every phrase ("Подожди." is not the end).
-_PAUSE_WORDS = {
-    "подожди", "погоди", "постой", "стой", "секунду", "секундочку",
-    "минутку", "минуту", "сейчас", "щас", "значит", "короче", "так",
-    "смотри", "слушай", "послушай", "это", "ну", "эээ", "ммм", "допустим", "скажем",
-    "например", "вот",
-    "понял", "поняла", "понятно", "ясно", "ладно", "хорошо", "окей", "ок",
-    "ага", "угу", "да", "конечно", "верно", "точно", "именно", "согласен",
-    "принято", "добро", "давай", "отлично", "супер", "класс", "здорово",
-}
+# 29.11 (owner): «выбрось» - no words make him wait longer; the judge by meaning decides
+_PAUSE_WORDS: set[str] = set()
 
 
 def thought_unfinished(text: str) -> bool:

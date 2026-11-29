@@ -401,6 +401,9 @@ class VoiceSession:
         self._psy_notes = ""
         self._psy_task: asyncio.Task | None = None
         self._holding = False          # 24.11: the chart's first sections are not written yet - his words wait
+        self._day_waiting = False      # 29.11: he asked about his day before the chart was read - told when ready
+        self._day_watch = None
+        self._cancel_why = ""          # 29.11: why the last answer was cancelled (shown on the board)
         self._opening_task: asyncio.Task | None = None
         self._decided_at = 0.0         # when the pause was judged over and the answer started
         self._opened = False           # the opening phrase was said
@@ -698,7 +701,7 @@ class VoiceSession:
             # 12.11: the page's detector heard a cough or a click, not a voice - he is not speaking
             self._speech_start_at = 0.0
         elif kind in {"barge_in", "stop"}:
-            await self._interrupt()
+            await self._interrupt("сайт сообщил, что ты заговорил поверх него")
         elif kind == "speech_start":
             # the browser detector hears him again (faster than the recognizer's words)
             self._last_interim_at = monotonic()
@@ -958,6 +961,51 @@ class VoiceSession:
             "…", turn_language=self._turn_language(), turn_id=self._turn_counter,
             heard_at=monotonic(), proactive=True))
 
+    def _chart_not_ready_text(self) -> str:
+        chart = self._entry
+        from telepat.astro import entry_notes
+        n = len(entry_notes._SECTIONS)
+        done = getattr(chart, "done", 0) or 0
+        if self.owner:
+            if chart is None or chart.state in ("new", "counting"):
+                return "Карту ещё считаю. Как Сонет её прочитает — сам скажу и расскажу про твой день."
+            return (f"Карта ещё читается: готово {done} из {n}. Как Сонет дочитает — сам скажу и расскажу "
+                    "про твой день.")
+        return "Я ещё собираю картину твоего дня — пару минут. Как будет готово, сам расскажу."
+
+    async def _tell_day_when_ready(self) -> None:
+        """29.11 (owner): «карта готова» comes from the avatar itself, and then the day by the method."""
+        chart = self._entry
+        while not self._closed and chart is not None and chart.state not in ("ready", "failed"):
+            await asyncio.sleep(1.0)
+        if self._closed or chart is None or not self._day_waiting:
+            return
+        until = monotonic() + 120.0
+        while monotonic() < until and not self._closed:
+            busy = ((self._response_task is not None and not self._response_task.done())
+                    or monotonic() < self._playback_until + 1.2
+                    or monotonic() - self._last_interim_at < 1.5
+                    or self._he_speaks_now(monotonic())
+                    or not self._transcripts.empty())
+            if not busy:
+                break
+            await asyncio.sleep(0.3)
+        else:
+            return
+        if not self._day_waiting or self._closed:
+            return                                   # he asked again meanwhile and got the day already
+        self._day_waiting = False
+        if chart.state == "failed":
+            await self._say_fixed("Карту прочитать не получилось. Давай поговорим без неё.", self._turn_language())
+            return
+        self._turn_counter += 1
+        self._active_turn_id = self._turn_counter
+        self._decided_at = monotonic()
+        self._trace(f"answer #{self._turn_counter} (the chart is read - the day, by himself)")
+        self._response_task = asyncio.create_task(self._respond_streaming(
+            "…", turn_language=self._turn_language(), turn_id=self._turn_counter,
+            heard_at=monotonic(), proactive=True, day_ready=True))
+
     async def _say_fixed(self, text: str, language: str | None) -> None:
         """A ready phrase (no model): «Я рядом. Продолжай, когда захочешь.»"""
         if self._response_task and not self._response_task.done():
@@ -993,10 +1041,11 @@ class VoiceSession:
         except Exception:
             pass
 
-    async def _interrupt(self) -> None:
+    async def _interrupt(self, why: str = "перебивание") -> None:
         """Stop the current answer (generation and voice) and tell the browser."""
         response_active = self._response_task is not None and not self._response_task.done()
         if response_active:
+            self._cancel_why = why
             self._response_task.cancel()
         # 23.11: the voice may be all sent yet still heard (until _playback_until) - keep where it stops then too
         if self.audio_mode == "pcm" and (response_active or self._audio_playback_active
@@ -1503,6 +1552,7 @@ class VoiceSession:
             if glued:
                 transcript = glue_text(self._last_question, transcript)
             if self._response_task and not self._response_task.done():
+                self._cancel_why = "пришла твоя новая фраза"
                 self._response_task.cancel()
                 await asyncio.gather(self._response_task, return_exceptions=True)
             self._interrupted = False
@@ -1514,16 +1564,29 @@ class VoiceSession:
             self._note_his_turn(transcript, heard_at)
             # 15.11 (owner's first booked talk): cut by a stray word, then only «Вот.» / «угу» - the model said the
             # whole answer again from its start. Nothing new in his words: the avatar simply goes on from where it stopped.
-            if cut and cut.get("unsaid") and is_ack_enough(transcript):
-                # 24.11 (owner): «понял», «хорошо» - he has heard enough: no rest, the avatar waits for him
-                self._trace("he has heard enough (waits)", transcript)
-                await self._send_quiet({"type": "stopped", "text": transcript, "turn_id": turn_id})
-                continue
+            # 29.11 (owner): the «понял / хорошо / ясно - stops and waits» rule is gone; they are nods like «угу»
             if cut and cut.get("unsaid") and wants_the_rest(transcript):
                 self._trace("goes on after the cut", cut["unsaid"])
                 self._response_task = asyncio.create_task(
                     self._respond_streaming("", turn_language=turn_language, turn_id=turn_id, heard_at=heard_at,
                                             fixed=cut["unsaid"]))
+                continue
+            # 29.11 (owner's test): the chart was 3 of 12 and Qwen said «Сонет дочитал» - until the chart is read,
+            # a question about his day gets the server's own honest phrase; when it is read, he tells the day himself
+            from telepat.llm.world import asks_about_day
+            chart = self._entry
+            if chart is not None and chart.state not in ("ready", "failed") and asks_about_day(transcript):
+                text = self._chart_not_ready_text()
+                self._trace("day asked before the chart is read - the server answers", text)
+                await self._send_quiet({"type": "transcript", "text": transcript, "final": True,
+                                        "language": turn_language or self._turn_language(), "turn_id": turn_id,
+                                        "glued": glued})
+                await self._send_quiet({"type": "tool", "text": "Карта ещё читается — ответил сам сервер, без мозга"})
+                self._day_waiting = True
+                if self._day_watch is None or self._day_watch.done():
+                    self._day_watch = asyncio.create_task(self._tell_day_when_ready())
+                self._response_task = asyncio.create_task(self._respond_streaming(
+                    "", turn_language=turn_language, turn_id=turn_id, heard_at=heard_at, fixed=text))
                 continue
             self._response_task = asyncio.create_task(
                 self._respond_streaming(transcript, turn_language=turn_language,
@@ -1532,7 +1595,22 @@ class VoiceSession:
     async def _respond_streaming(self, transcript: str, *, turn_language: str | None,
                                  turn_id: int, heard_at: float, glued: bool = False,
                                  interrupted: dict | None = None, fixed: str | None = None,
-                                 proactive: bool = False) -> None:
+                                 proactive: bool = False, day_ready: bool = False) -> None:
+        try:
+            await self._respond_streaming_inner(transcript, turn_language=turn_language, turn_id=turn_id,
+                                                heard_at=heard_at, glued=glued, interrupted=interrupted,
+                                                fixed=fixed, proactive=proactive, day_ready=day_ready)
+        except asyncio.CancelledError:
+            # 29.11 (owner: «почему фраза потерялась?») - an answer cancelled before it began is shown on the board
+            if not getattr(self, "_begun", {}).get(turn_id) and transcript and transcript != "…":
+                why, self._cancel_why = self._cancel_why or "без причины", ""
+                await self._send_quiet({"type": "tool", "text": f"Не ответил на «{transcript[:80]}»: ответ отменён — {why}"})
+            raise
+
+    async def _respond_streaming_inner(self, transcript: str, *, turn_language: str | None,
+                                       turn_id: int, heard_at: float, glued: bool = False,
+                                       interrupted: dict | None = None, fixed: str | None = None,
+                                       proactive: bool = False, day_ready: bool = False) -> None:
         language = turn_language or self._turn_language()
         decided = self._decided_at
         timings: dict = {}
@@ -1558,11 +1636,14 @@ class VoiceSession:
                                  "сам, с погодой" if kinds == {"weather"} else
                                  "сам, с точным временем" if kinds == {"time"} else
                                  "сам, с курсами" if kinds == {"rate"} else "сам, с найденным")
+                if day_ready:
+                    meta["route"] = "сам: карта готова — рассказ о дне"
             self._trace(f"brain #{turn_id} {route.brain} ({route.reason})", transcript)
         try:
             if fixed is None and not proactive:
                 await self.websocket.send_json({"type": "transcript", "text": transcript, "final": True,
                                                 "language": language, "turn_id": turn_id, "glued": glued})
+            self._begun = {turn_id: True}
             await self.websocket.send_json({"type": "state", "state": "thinking", "turn_id": turn_id})
             voice_ok = yandex_tts.configured and language.lower().startswith("ru")
             phrases: asyncio.Queue = asyncio.Queue()
@@ -1660,6 +1741,7 @@ class VoiceSession:
                                           **({"voice_cues": self._voice_cues} if self._voice_cues else {}),
                                           **({"psy_notes": self._psy_notes} if self._psy_notes else {}),
                                           **({"proactive": True} if proactive else {}),
+                                          **({"day_ready": True} if day_ready else {}),
                                           **({"itog": self.talk_minutes or True} if self._itog else {})}),
                     meta)
                 try:
@@ -1673,6 +1755,11 @@ class VoiceSession:
                             self._trace("marks in a found-facts turn - skipped", str(marks)[:200])
                             marks = []
                         marks = [(k, q) for k, q in marks if k not in now_kinds]   # already answered
+                        # 29.11 (owner): only what he himself asked for - the brain's own wish is dropped
+                        asked = " ".join(x for x in (transcript, self._prev_user_text) if x)
+                        for k, q in [m for m in marks if not web_lookup.asked_for(m[0], asked)]:
+                            self._trace("mark he did not ask for - dropped", f"{k}: {q}")
+                        marks = [m for m in marks if web_lookup.asked_for(m[0], asked)]
                         for kind, query in marks:
                             if kind == "sky":
                                 self._start_sky(query)
