@@ -5,8 +5,10 @@ unsurely, the whole thought (its voice is kept) is heard once more by Whisper, t
 answer goes to Whisper's words. A surely heard thought goes on at once, as before."""
 from __future__ import annotations
 
+import difflib
 import io
 import os
+import re
 import wave
 
 import httpx
@@ -14,7 +16,11 @@ import httpx
 GROQ_STT_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
 MODEL = os.getenv("TELEPAT_RECHECK_MODEL", "whisper-large-v3-turbo")
 # below this the recognizer was unsure of a piece (on the phone test: 0,60 / 0,68 / 0,70 wrong; 0,92+ right)
-UNSURE = float(os.getenv("TELEPAT_RECHECK_BELOW", "0.88"))
+UNSURE = float(os.getenv("TELEPAT_RECHECK_BELOW", "0.80"))
+# 30.11 (owner's phone test): «Продолжаем.» (0,86, under a second) came back from Whisper as «Придолжаем.» - a lone
+# short word is not heard again, and Whisper's words are taken only when they are other words, not other letters
+MIN_SECONDS = float(os.getenv("TELEPAT_RECHECK_MIN_SECONDS", "1.0"))
+SAME = 0.75
 TIMEOUT = float(os.getenv("TELEPAT_RECHECK_TIMEOUT", "3.0"))
 
 # Whisper makes up film credits on silence and noise - such an answer is never taken
@@ -46,12 +52,15 @@ def believable(text: str, before: str) -> bool:
     if any(c in low for c in _CREDITS):
         return False
     words, had = len(t.split()), max(1, len((before or "").split()))
-    return words <= had * 3 + 6
+    if words > had * 3 + 6:
+        return False
+    norm = lambda x: re.sub(r"[^\w ]", "", x.lower().replace("ё", "е")).strip()
+    return difflib.SequenceMatcher(None, norm(t), norm(before or "")).ratio() < SAME   # same words - keep what was heard
 
 
 async def recheck(pcm: bytes, language: str = "ru", hint: str = "", client: httpx.AsyncClient | None = None) -> str:
     """Whisper's words for this voice, or "" (no key, too short, timeout, error, made-up text)."""
-    if not enabled() or len(pcm) < 16000 * 2 * 0.3:          # less than 0.3 s - nothing to hear again
+    if not enabled() or len(pcm) < 16000 * 2 * MIN_SECONDS:   # a lone short word - Whisper hears it no better
         return ""
     data = {"model": MODEL, "response_format": "json", "temperature": "0"}
     if language:

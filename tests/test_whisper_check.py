@@ -66,3 +66,12 @@ def test_made_up_whisper_keeps_heard_text(monkeypatch):
         return "Продолжение следует..."
     monkeypatch.setattr(whisper_check, "recheck", fake)
     assert asyncio.run(_S()._hear_again("Нет.", "ru", b"\x00\x00" * 32000, 0.68)) == "Нет."
+
+
+def test_other_letters_are_not_taken():
+    assert not whisper_check.believable("Придолжаем.", "Продолжаем.")
+
+
+def test_short_word_not_sent(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "x")
+    assert asyncio.run(whisper_check.recheck(b"\x00\x00" * 8000)) == ""     # half a second
