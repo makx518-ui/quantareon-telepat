@@ -1262,7 +1262,8 @@ class VoiceSession:
             await self._send_quiet({"type": "tool", "text": text})
         if self._entry.state == "ready":
             self._trace("entry chart already at hand", self._entry.state)
-            board("уже готова (Сонет прочитал)" + (f" · ${self._entry.cost:.2f}" if self._entry.cost else ""))
+            board(("ОБОРВАЛАСЬ — " + self._entry.broken if self._entry.broken else "уже готова (Сонет прочитал)")
+                  + (f" · ${self._entry.cost:.2f}" if self._entry.cost else ""))
             return
         if self._entry.state in ("reading", "counting"):
             # 14.11: the reading goes on by itself; this talk just follows it (and tells the board each step)

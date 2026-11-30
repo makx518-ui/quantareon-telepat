@@ -36,7 +36,10 @@ NOTES_MODEL = os.getenv("TELEPAT_ASTRO_NOTES_MODEL", "anthropic/claude-sonnet-5.
 # 14.11 (owner, after the probe of his own chart): medium - all six sections in ~40 s for ~$0.10, the same
 # substance as «high» (2 min, $0.23); a new name, so no old «high» setting can linger anywhere
 # 23.11 (owner): «ставь high» - the reading by his full scenario (12 sections, the whole 30 days) gets high
-NOTES_EFFORT = os.getenv("TELEPAT_CHART_EFFORT", "high")
+# 30.11 (owner): «ставь смело медиум» - «high» thought so long that the 32000 tokens ran out on section 5 of 12
+# (5 minutes, $0.46, half a chart); the depth of the talk is the avatar's and the psychologist's, not the notes'.
+# A new name, so no old «high» setting can linger anywhere
+NOTES_EFFORT = os.getenv("TELEPAT_NOTES_EFFORT_3011", "medium")
 NOTES_MAX_TOKENS = int(os.getenv("TELEPAT_ASTRO_NOTES_MAX_TOKENS", "32000"))
 STALL_SECONDS = int(os.getenv("TELEPAT_ASTRO_NOTES_STALL_SECONDS", "180"))
 OPENROUTER = "https://openrouter.ai/api/v1/chat/completions"
@@ -381,7 +384,8 @@ class EntryChart:
             self.apply(snap)
             seen = len(self.board)
             if self.state == "ready":
-                await notify("Карта входа: уже готова (Сонет прочитал)" + (f" · ${self.cost:.2f}" if self.cost else ""))
+                await notify(("Карта входа: ОБОРВАЛАСЬ — " + self.broken if self.broken else
+                              "Карта входа: уже готова (Сонет прочитал)") + (f" · ${self.cost:.2f}" if self.cost else ""))
                 return
             await notify("Карта входа: " + ("машина ещё считает" if self.state in ("new", "counting")
                                             else f"Сонет пишет, готово {self.done} из {len(_SECTIONS)}"))
@@ -422,7 +426,8 @@ class EntryChart:
                 self.notes, n = fixed
                 await notify(f"Машина сверила карту входа: правок {n}")
             self.state = "ready"
-            await notify("Сонет прочитал карту входа" + (f" · ${self.cost:.2f}" if self.cost else ""))
+            await notify(("Карта входа ОБОРВАЛАСЬ — " + self.broken if self.broken else "Сонет прочитал карту входа")
+                         + (f" · ${self.cost:.2f}" if self.cost else ""))
             await _keep(self)
         except asyncio.CancelledError:
             self.broken = "чтение прервано сервером"                 # never stuck at «reading» again
