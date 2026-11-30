@@ -390,6 +390,7 @@ class VoiceSession:
         self._mic = bytearray()        # the last seconds of his voice (16 kHz, 16 bit) for the voice judge
         self._mic_total = 0            # bytes of his voice received so far
         self._turn_mic_from: int | None = None   # where the current thought began in his voice
+        self._turn_low = 1.0           # 30.11: the least sure piece of this thought (Whisper hears it again below 0.88)
         self._speech_start_at = 0.0
         self._voice_end_at = 0.0       # when he really fell silent (by the browser detector)
         self._last_said = ""           # what the avatar said last (the meaning judge reads it)
@@ -710,6 +711,7 @@ class VoiceSession:
                 self._thought_from = self._speech_start_at
             if self._turn_mic_from is None:            # a new thought: its voice starts here (and 0.5 s before)
                 self._turn_mic_from = max(0, self._mic_total - PCM_IN_BYTES_PER_SECOND // 2)
+                self._turn_low = 1.0
         elif kind == "open" and self.audio_mode == "pcm" and not self._opened:
             # 09.11 (owner): he appeared - he greets first, a ready phrase (on the admin page: by name)
             self._opened = True
@@ -770,6 +772,39 @@ class VoiceSession:
         frm = max(frm, start_total, self._mic_total - 8 * PCM_IN_BYTES_PER_SECOND)
         data = bytes(self._mic[frm - start_total:])
         return data[: len(data) // 2 * 2]
+
+    def _thought_audio(self) -> bytes:
+        """30.11: his whole voice of this thought (from its start), or b"" if its start is no longer kept."""
+        if self._turn_mic_from is None:
+            return b""
+        start_total = self._mic_total - len(self._mic)
+        if self._turn_mic_from < start_total:
+            return b""
+        data = bytes(self._mic[self._turn_mic_from - start_total:])
+        return data[: len(data) // 2 * 2]
+
+    async def _hear_again(self, transcript: str, language: str | None, voice: bytes, low: float) -> str:
+        """30.11 (owner, phone test): an unsurely heard thought is heard once more by Whisper (like the bot)."""
+        from telepat.voice import whisper_check
+        if low >= whisper_check.UNSURE or not voice or not whisper_check.enabled():
+            return transcript
+        began = monotonic() - len(voice) / PCM_IN_BYTES_PER_SECOND + 0.5   # the voice is kept from 0.5 s before he began
+        if (self._audio_playback_active and self._playback_until > began) or self._answer_ended_at > began:
+            self._trace(f"whisper recheck skipped ({low:.2f})", "he spoke while the avatar's voice was in the air")
+            return transcript
+        t0 = monotonic()
+        again = await whisper_check.recheck(voice, language or self.language or "ru", hint=self._last_said[-300:])
+        took = monotonic() - t0
+        if not whisper_check.believable(again, transcript):
+            self._trace(f"whisper recheck ({low:.2f}, {took:.1f}s): nothing better", again)
+            return transcript
+        if again.strip(" .,!?…").lower() == transcript.strip(" .,!?…").lower():
+            return transcript
+        self._trace(f"whisper recheck ({low:.2f}, {took:.1f}s)", f"{transcript} -> {again}")
+        if self.owner:
+            await self._send_quiet({"type": "tool", "text": (
+                f"Переслушал целиком (кусок был неуверенный, {low:.2f}; {took:.1f} сек): «{again}»").replace(".", ",", 1)})
+        return again
 
     async def _wait_by_meaning(self, transcript: str, turn_language: str | None, turn_id: int,
                                heard_at: float) -> tuple[str, str | None, int] | None:
@@ -1190,6 +1225,9 @@ class VoiceSession:
         """09.11 (owner): every piece the recognizer gave - on the board and in the log, so a lost
         beginning shows whether the recognizer never heard it or it was lost on our side."""
         self._trace("piece", text)
+        m = re.search(r"\((\d+(?:\.\d+)?)\)\s*$", text or "")
+        if m:
+            self._turn_low = min(self._turn_low, float(m.group(1)))
         await self._send_quiet({"type": "piece", "text": text})
 
     async def _on_dropped(self, text: str) -> None:
@@ -1482,10 +1520,13 @@ class VoiceSession:
             if self.turn_judges:
                 # 1. 09.11 (owner): by meaning - his «подожди», an obvious break, then the two judges
                 waited = await self._wait_by_meaning(transcript, turn_language, turn_id, heard_at)
+                voice, low = self._thought_audio(), self._turn_low
                 self._turn_mic_from = None
+                self._turn_low = 1.0
                 if waited is None:
                     continue
                 transcript, turn_language, turn_id = waited
+                transcript = await self._hear_again(transcript, turn_language, voice, low)
                 # 12.11 (owner's test): «первая фраза готова: 11,1» - the timings counted from his FIRST
                 # piece of a long glued thought; they count from his last words now
                 heard_at = max(heard_at, self._last_heard_at)
