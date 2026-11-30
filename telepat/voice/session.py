@@ -1250,7 +1250,9 @@ class VoiceSession:
             if self.entry_at and (where.get("lat") is None or where.get("lon") is None):
                 where["lat"], where["lon"] = self.entry_at
                 where.setdefault("tz", "Europe/Samara")
-            self._entry = entry_notes.chart_for(self.user_id, where or None, self.entry_iso)
+            # 30.11 (owner): the chart of his press (the booking number), never the site entry second
+            pressed = entry_notes.pressed_here(self.user_id) if self.user_id else None
+            self._entry = pressed or entry_notes.chart_for(self.user_id, where or None, None, exact=True)
         if self._entry is None:
             board("нет — не известно, где ты (колесо на сайте не дало города и координат)")
             return

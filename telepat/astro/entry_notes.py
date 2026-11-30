@@ -856,19 +856,26 @@ async def _store_put(name: str, value) -> None:
         avatar_brain._memory[name] = value
 
 
-async def owner_test_start(place: dict, now: datetime | None = None) -> EntryChart | None:
-    """His press of «Тест»: the chart of this very second at the browser's place; the reading starts at once."""
+async def press_start(who: str, place: dict, now: datetime | None = None) -> EntryChart | None:
+    """30.11 (owner): «карта только при нажатии на аватара» - the chart of this very second (the press); the
+    reading starts at once; the talk that follows takes it by press_chart(who)."""
     moment = (now or datetime.now(timezone.utc)).replace(microsecond=0)
-    chart = chart_for(OWNER_TEST, place, moment.isoformat(), exact=True)
+    chart = chart_for(who, place, moment.isoformat(), exact=True)
     if chart is None:
         return None
     chart.from_page = True
-    await _store_put(_TEST_POINTER, {"iso": moment.isoformat(), "place": place})
+    await _store_put(_TEST_POINTER if who == OWNER_TEST else "karta:" + who + ":pointer",
+                     {"iso": moment.isoformat(), "place": place})
     if chart.state == "new":
         async def quiet(_text: str) -> None:
             return None
         chart.start(quiet)
     return chart
+
+
+async def owner_test_start(place: dict, now: datetime | None = None) -> EntryChart | None:
+    """His press of the avatar on the admin page: the chart of this very second at home."""
+    return await press_start(OWNER_TEST, place, now)
 
 
 async def owner_test_off() -> None:
@@ -877,15 +884,27 @@ async def owner_test_off() -> None:
 
 
 async def owner_test_chart() -> EntryChart | None:
-    """The chart of his last «Тест» (it lives 25 hours, like any entry chart), or None."""
-    pointer = await _store_get(_TEST_POINTER)
+    """The chart of his last press (it lives 25 hours, like any entry chart), or None."""
+    return await press_chart(OWNER_TEST)
+
+
+def pressed_here(who: str, within: float = 60 * 60) -> EntryChart | None:
+    """30.11: this visitor's last press chart held by this server (the last hour), or None."""
+    mine = [c for k, c in _CACHE.items() if k[0] == who and c.state != "failed"
+            and (datetime.now(timezone.utc) - c.moment).total_seconds() <= within]
+    return max(mine, key=lambda c: c.moment) if mine else None
+
+
+async def press_chart(who: str) -> EntryChart | None:
+    """30.11: the chart of this visitor's last press of the avatar, or None."""
+    pointer = await _store_get(_TEST_POINTER if who == OWNER_TEST else "karta:" + who + ":pointer")
     if not isinstance(pointer, dict) or not pointer.get("iso") or not isinstance(pointer.get("place"), dict):
         return None
     moment = entry_moment(pointer["iso"])
     if moment.isoformat() != datetime.fromisoformat(pointer["iso"]).astimezone(timezone.utc).replace(
             microsecond=0).isoformat():
         return None                                  # older than a day: a new «Тест» is needed
-    return chart_for(OWNER_TEST, pointer["place"], pointer["iso"], exact=True)
+    return chart_for(who, pointer["place"], pointer["iso"], exact=True)
 
 
 # ── the days he asks about

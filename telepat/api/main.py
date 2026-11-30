@@ -371,11 +371,11 @@ async def zapis_enter(request: Request) -> dict:
     if user_id and first:
         await zapis.note_place(nomer, user_id)
     if first:                                   # 15.11: the entry chart (Sonnet) only once per booking
-        _start_chart_at_entry(user_id, body)
+        await _start_chart_at_entry(user_id, body)
     return out
 
 
-def _start_chart_at_entry(user_id: str, body: dict) -> None:
+async def _start_chart_at_entry(user_id: str, body: dict) -> None:
     """14.11 (owner): «когда он вводит номер записи - с этого момента запускается его карта»."""
     from telepat.astro import entry_notes
     try:
@@ -389,11 +389,9 @@ def _start_chart_at_entry(user_id: str, body: dict) -> None:
         if lat is None or lon is None:
             return
         place["lat"], place["lon"] = float(lat), float(lon)
-        chart = entry_notes.chart_for(user_id, place, (str(body.get("vhod") or "")[:40] or None))
-        if chart is not None and chart.state == "new":
-            async def quiet(_text: str) -> None:
-                return None
-            chart.start(quiet)
+        # 30.11 (owner): «карта только при нажатии» - the second he entered with his booking number, never the
+        # second of the site entry; the talk takes this chart
+        await entry_notes.press_start(user_id, place)
     except Exception as exc:
         logger.warning("Entry chart at booking entry failed: %s", type(exc).__name__)
 
@@ -705,7 +703,7 @@ async def voice_socket(websocket: WebSocket) -> None:
         talk_minutes=talk_minutes,
         talk_name=talk_name,
         place=_voice_place(params),
-        entry_iso=(params.get("vhod") or "")[:40] or None,   # 13.11: the second he entered the site
+        entry_iso=None,   # 30.11 (owner): the site entry second is never used - the chart is the press second
         entry_at=_entry_point(params),                         # 13.11: where the day card was built
     )
     await voice_session.run()
