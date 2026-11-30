@@ -569,7 +569,19 @@ async def owner_view() -> list[dict]:
             snap = await _snap_get(c.key)
             if snap:
                 c.apply(snap)
+    # 30.11 (owner's test: the card was empty while the avatar had the notes): the chart of his last press is
+    # read straight from the store - the same snapshot the avatar follows
+    try:
+        last = await owner_test_chart()
+        if last is not None and last.state not in ("ready", "failed"):
+            snap = await _snap_get(last.key)
+            if snap:
+                last.apply(snap)
+    except Exception:
+        last = None
     rows = [_row(who, day, c) for (who, day), c in _CACHE.items()]
+    if last is not None and last.key and all(c is not last for c in _CACHE.values()):
+        rows.append(_row(last.key[0], last.key[1], last))
     try:
         store = avatar_brain._store()
         kept = (await store.get.aio(_KEPT) if store is not None else avatar_brain._memory.get(_KEPT)) or []
@@ -789,8 +801,11 @@ async def _sverka(moment: datetime, place: dict, notes: str) -> tuple[str, int] 
         return None
 
 
-def chart_for(user_id: str | None, place: dict | None, entry_iso: str | None) -> EntryChart | None:
-    """The visitor's entry chart for today - the cached one, or a new one (not started yet)."""
+def chart_for(user_id: str | None, place: dict | None, entry_iso: str | None,
+              exact: bool = False) -> EntryChart | None:
+    """The visitor's entry chart for today - the cached one, or a new one (not started yet).
+    30.11 (owner): «карту только при нажатии оракула» - exact=True: the chart of this very second, its own
+    reading; nothing is taken from an earlier chart of the same day."""
     if not place or place.get("lat") is None or place.get("lon") is None:
         return None
     moment = entry_moment(entry_iso)
@@ -804,7 +819,7 @@ def chart_for(user_id: str | None, place: dict | None, entry_iso: str | None) ->
         at = f"{float(place['lat']):.2f},{float(place['lon']):.2f}"
     except (TypeError, ValueError):
         return None
-    key = (user_id or at, f"{day}@{at}")
+    key = (user_id or at, f"{moment.isoformat() if exact else day}@{at}")
     now = time.time()
     for k in [k for k, c in _CACHE.items() if now - c.started > _CACHE_SECONDS]:
         _CACHE.pop(k, None)
@@ -844,7 +859,7 @@ async def _store_put(name: str, value) -> None:
 async def owner_test_start(place: dict, now: datetime | None = None) -> EntryChart | None:
     """His press of «Тест»: the chart of this very second at the browser's place; the reading starts at once."""
     moment = (now or datetime.now(timezone.utc)).replace(microsecond=0)
-    chart = chart_for(OWNER_TEST, place, moment.isoformat())
+    chart = chart_for(OWNER_TEST, place, moment.isoformat(), exact=True)
     if chart is None:
         return None
     chart.from_page = True
@@ -870,7 +885,7 @@ async def owner_test_chart() -> EntryChart | None:
     if moment.isoformat() != datetime.fromisoformat(pointer["iso"]).astimezone(timezone.utc).replace(
             microsecond=0).isoformat():
         return None                                  # older than a day: a new «Тест» is needed
-    return chart_for(OWNER_TEST, pointer["place"], pointer["iso"])
+    return chart_for(OWNER_TEST, pointer["place"], pointer["iso"], exact=True)
 
 
 # ── the days he asks about

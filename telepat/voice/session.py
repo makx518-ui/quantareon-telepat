@@ -729,20 +729,15 @@ class VoiceSession:
                 async def know_weather() -> None:
                     self._weather_here = await world.here_now(self._here())
                 self._weather_task = asyncio.create_task(know_weather())
-            # 29.11 (owner): «кнопку убираем, ставим напрямую» - no «Тест» any more: on his page the chart is
-            # made by itself at the start of the day's first talk (that second, at his home, Ижевск); Sonnet
-            # reads it once, the day's next talks take the same reading
+            # 30.11 (owner): «карту только при нажатии оракула» - the chart is the one counted the second he pressed
+            # the avatar (the page asked for it then); a press that left no chart - it is counted now. Nothing is
+            # taken from an earlier talk, even of the same day.
             test = None
             if self.owner:
                 from telepat.astro import entry_notes as _en
                 test = await _en.owner_test_chart()
-                try:
-                    from zoneinfo import ZoneInfo
-                    tz = ZoneInfo(OWNER_HOME["tz"])
-                    if test is not None and test.moment.astimezone(tz).date() != datetime.now(tz).date():
-                        test = None                          # yesterday's chart: today gets its own
-                except Exception:
-                    pass
+                if test is not None and (datetime.now(timezone.utc) - test.moment).total_seconds() > 15 * 60:
+                    test = None                          # an earlier press: this talk gets its own chart
                 if test is None and _en.enabled():
                     test = await _en.owner_test_start({k: OWNER_HOME[k] for k in ("city", "lat", "lon", "tz")})
             self._start_entry_chart(paid=self.talk_until is not None, preset=test)
@@ -1264,7 +1259,7 @@ class VoiceSession:
             await self._send_quiet({"type": "tool", "text": text})
         if self._entry.state == "ready":
             self._trace("entry chart already at hand", self._entry.state)
-            board("уже готова с прошлого захода (Сонет прочитал)" + (f" · ${self._entry.cost:.2f}" if self._entry.cost else ""))
+            board("уже готова (Сонет прочитал)" + (f" · ${self._entry.cost:.2f}" if self._entry.cost else ""))
             return
         if self._entry.state in ("reading", "counting"):
             # 14.11: the reading goes on by itself; this talk just follows it (and tells the board each step)
