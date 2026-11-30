@@ -288,7 +288,7 @@ class VoiceSession:
     ) -> None:
         self.websocket = websocket
         # 14.11 (owner): a paid consultation by booking - the talk lasts exactly the paid minutes;
-        # a minute before the end the avatar gently warns, at the end he says goodbye (telepat/core/zapis.py)
+        # a minute before the end the avatar gently warns, at the end he says goodbye (telepat/core/seans.py)
         self.talk_until = talk_until
         self.talk_minutes = talk_minutes
         self.talk_name = talk_name or ""      # 14.11 (owner): «если аватару приходит имя, он приветствует по имени»
@@ -1272,6 +1272,11 @@ class VoiceSession:
         """13.11: the hook for the paid talk (to be wired later): call it ONLY from the server side, after the
         cash desk confirmed the payment - from that moment the entry chart is counted and read."""
         self._start_entry_chart(paid=True)
+
+    @property
+    def clock_started(self) -> bool:
+        """30.11: the paid clock began (the greeting was said) - only then his minutes are spent."""
+        return self._talk_timer is not None
 
     def _clock_tail(self) -> str:
         if self.talk_until is None or not self.talk_minutes:

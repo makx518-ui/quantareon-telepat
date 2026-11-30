@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from contextlib import asynccontextmanager
 
@@ -43,7 +43,7 @@ from telepat.security.rate_limit import (
 )
 from telepat.voice.session import VoiceSession
 from telepat.avatar import anam
-from telepat.core import door, zapis
+from telepat.core import door, seans
 
 logger = logging.getLogger(__name__)
 
@@ -264,7 +264,7 @@ async def anam_session(request: Request) -> dict:
     who = door.check(body.get("pass") if isinstance(body, dict) else None)
     if door.locked() and not who:
         raise HTTPException(status_code=403, detail="pass_required")      # 14.11: no pass - no face
-    if who and who.startswith("zapis:") and await zapis.talk_of(who.split(":", 1)[1]) is None:
+    if who and who.startswith("seans:") and await seans.talk_of(who.split(":", 1)[1]) is None:
         raise HTTPException(status_code=403, detail="talk_over")          # the paid minutes are over
     try:
         if isinstance(body, dict) and isinstance(body.get("look"), str):
@@ -311,12 +311,12 @@ async def avatar_pass(body: AvatarPassRequest, request: Request) -> dict:
     return {"pass": door.issue("owner"), "seconds": door.PASS_SECONDS}
 
 
-# ── 14.11 (owner): консультация по записи (telepat/core/zapis.py)
+# ── 30.11 (owner): разговор с аватаром по оплате и коду (telepat/core/seans.py)
 def _ip(request: Request) -> str:
     return request.client.host if request.client else "anonymous"
 
 
-def _zapis_fail(exc: "zapis.ZapisError"):
+def _seans_fail(exc: "seans.SeansError"):
     raise HTTPException(status_code=exc.status, detail=exc.reason)
 
 
@@ -324,107 +324,118 @@ async def _owner_of(body: dict) -> bool:
     return door.check(body.get("pass")) == "owner"
 
 
-@app.post("/zapis/svobodno")
-async def zapis_free(request: Request) -> dict:
-    """The month's free times in his time zone (visitors see them only when Влад turned the booking on)."""
-    if not rate_limiter.allow("zapis", _ip(request), limit=voice_connect_limit() * 4):
-        raise HTTPException(status_code=429, detail="rate_limited", headers={"Retry-After": "60"})
-    body = await _json(request)
-    out = await zapis.free_month(body.get("tz"), body.get("mesyac"))
-    if not out["on"] and not await _owner_of(body):
-        out["days"] = {}
-    return out
-
-
-@app.post("/zapis/zapisat")
-async def zapis_book(request: Request) -> dict:
-    if not rate_limiter.allow("zapis", _ip(request), limit=voice_connect_limit()):
+# ── 30.11 (owner): разговор с аватаром без записи (telepat/core/seans.py)
+@app.post("/seans/zakaz")
+async def seans_order(request: Request) -> dict:
+    """«Оплатить»: «от кого» обязательно; номер и банк для перевода (Влад - сразу оплачено)."""
+    if not rate_limiter.allow("seans", _ip(request), limit=voice_connect_limit()):
         raise HTTPException(status_code=429, detail="rate_limited", headers={"Retry-After": "60"})
     body = await _json(request)
     try:
-        minutes = int(body.get("minut") or 0)
-        return await zapis.book(str(body.get("t") or ""), minutes, body.get("tz"), str(body.get("brauzer") or ""),
-                                owner=await _owner_of(body), name=body.get("imya"), ip=_ip(request))
-    except zapis.ZapisError as exc:
-        _zapis_fail(exc)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="bad_minutes")
+        return await seans.order(str(body.get("ot_kogo") or ""), owner=await _owner_of(body), ip=_ip(request))
+    except seans.SeansError as exc:
+        _seans_fail(exc)
 
 
-@app.post("/zapis/vhod")
-async def zapis_enter(request: Request) -> dict:
-    """He came and typed his number: the entry chart starts now, then the payment (Влад - free)."""
-    if not rate_limiter.allow("zapis_vhod", _ip(request), limit=voice_connect_limit()):
+@app.post("/seans/status")
+async def seans_status(request: Request) -> dict:
+    """The window asks while he pays; paid - his code and the talk's pass."""
+    if not rate_limiter.allow("seans_status", _ip(request), limit=voice_connect_limit() * 10):
         raise HTTPException(status_code=429, detail="rate_limited", headers={"Retry-After": "60"})
-    if zapis.blocked(_ip(request)):                                    # 15.11: too many wrong numbers - wait an hour
+    body = await _json(request)
+    try:
+        out = await seans.status(str(body.get("id") or ""), body.get("kluch"))
+    except seans.SeansError as exc:
+        _seans_fail(exc)
+    if out.get("status") == "oplachen" and out.get("sek", 0) > 5:
+        out["pass"] = door.issue("seans:" + out["kod"])
+    return out
+
+
+@app.post("/seans/kod")
+async def seans_code(request: Request) -> dict:
+    """«У меня есть код» or the browser's own code: how much is left, and the talk's pass."""
+    if not rate_limiter.allow("seans_kod", _ip(request), limit=voice_connect_limit() * 4):
+        raise HTTPException(status_code=429, detail="rate_limited", headers={"Retry-After": "60"})
+    if seans.blocked(_ip(request)):
         raise HTTPException(status_code=429, detail="too_many_tries", headers={"Retry-After": "3600"})
     body = await _json(request)
-    nomer = zapis.clean_nomer(body.get("nomer"))
     try:
-        out = await zapis.enter(nomer, owner=await _owner_of(body), ip=_ip(request), kluch=body.get("kluch"))
-    except zapis.ZapisError as exc:
+        out = await seans.by_code(str(body.get("kod") or ""))
+    except seans.SeansError as exc:
         if exc.reason == "unknown":
-            zapis.note_bad(_ip(request))
-        _zapis_fail(exc)
-    first = out.pop("pervyy", False)
-    user_id = str(body.get("user_id") or "")[:80]
-    if user_id and first:
-        await zapis.note_place(nomer, user_id)
-    if first:                                   # 15.11: the entry chart (Sonnet) only once per booking
-        await _start_chart_at_entry(user_id, body)
+            seans.note_bad(_ip(request))
+        _seans_fail(exc)
+    out["pass"] = door.issue("seans:" + out["kod"])
     return out
 
 
-async def _start_chart_at_entry(user_id: str, body: dict) -> None:
-    """14.11 (owner): «когда он вводит номер записи - с этого момента запускается его карта»."""
+@app.post("/seans/start")
+async def seans_start(request: Request) -> dict:
+    """«Начать» / «Продолжить»: his entry chart from this very second (each new entry - a new chart)."""
     from telepat.astro import entry_notes
-    try:
-        if not user_id or not entry_notes.enabled():
-            return
-        place = {"city": str(body.get("place") or "")[:60], "tz": str(body.get("tz") or "")[:60] or None}
-        # 24.11 (owner, VPN test): the wheel's place first (the browser's), the saved point only without it
-        lat, lon = body.get("lat", body.get("vlat")), body.get("lon", body.get("vlon"))
-        if lat in (None, "") or lon in (None, ""):
-            lat, lon = body.get("vlat"), body.get("vlon")
-        if lat is None or lon is None:
-            return
-        place["lat"], place["lon"] = float(lat), float(lon)
-        # 30.11 (owner): «карта только при нажатии» - the second he entered with his booking number, never the
-        # second of the site entry; the talk takes this chart
-        await entry_notes.press_start(user_id, place)
-    except Exception as exc:
-        logger.warning("Entry chart at booking entry failed: %s", type(exc).__name__)
-
-
-@app.post("/zapis/status")
-async def zapis_status(request: Request) -> dict:
-    """15.11: POST with the booking's key (never in the address); a number alone gets no answer."""
-    if not rate_limiter.allow("zapis_status", _ip(request), limit=voice_connect_limit() * 10):
+    if not rate_limiter.allow("seans_start", _ip(request), limit=voice_connect_limit()):
         raise HTTPException(status_code=429, detail="rate_limited", headers={"Retry-After": "60"})
-    if zapis.blocked(_ip(request)):
-        raise HTTPException(status_code=429, detail="too_many_tries", headers={"Retry-After": "3600"})
     body = await _json(request)
+    kod = seans.clean_code(body.get("kod"))
+    user_id = str(body.get("user_id") or "")[:80]
+    if not user_id or await seans.talk_of(kod) is None:
+        raise HTTPException(status_code=403, detail="talk_over")
+    place = _start_place(body)
+    if place is None or not entry_notes.enabled():
+        return {"ok": True, "karta": False}
+    if not await seans.chart_due(kod):
+        chart = await entry_notes.press_chart(user_id)
+        if chart is not None:
+            return {"ok": True, "karta": True, "moment": chart.moment.isoformat()}
+    chart = await entry_notes.press_start(user_id, place)
+    return {"ok": True, "karta": chart is not None, "moment": chart.moment.isoformat() if chart else None}
+
+
+@app.post("/seans/karta")
+async def seans_chart(request: Request) -> dict:
+    """While «Ожидайте, готовится ваша карта»: is it ready enough for the avatar to begin."""
+    from telepat.astro import entry_notes
+    from telepat.voice.session import CHART_START_SECTIONS
+    if not rate_limiter.allow("seans_karta", _ip(request), limit=voice_connect_limit() * 20):
+        raise HTTPException(status_code=429, detail="rate_limited", headers={"Retry-After": "60"})
+    body = await _json(request)
+    if await seans.talk_of(seans.clean_code(body.get("kod"))) is None:
+        raise HTTPException(status_code=403, detail="talk_over")
+    chart = await entry_notes.press_chart(str(body.get("user_id") or "")[:80])
+    if chart is None:
+        return {"gotovo": True, "state": "none"}
+    if chart.state not in ("ready", "failed"):
+        snap = await entry_notes._snap_get(chart.key) if chart.key else None
+        if snap:
+            chart.apply(snap)
+    ready = chart.state in ("ready", "failed") or chart.done >= CHART_START_SECTIONS
+    return {"gotovo": ready, "state": chart.state, "done": chart.done, "need": CHART_START_SECTIONS}
+
+
+def _start_place(body: dict) -> dict | None:
     try:
-        return await zapis.status(str(body.get("nomer") or ""), body.get("kluch"))
-    except zapis.ZapisError as exc:
-        if exc.reason == "unknown":
-            zapis.note_bad(_ip(request))
-        _zapis_fail(exc)
+        lat, lon = float(body.get("lat")), float(body.get("lon"))
+    except (TypeError, ValueError):
+        return None
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        return None
+    return {"city": str(body.get("place") or "")[:60], "lat": lat, "lon": lon,
+            "tz": str(body.get("tz") or "")[:60] or None}
 
 
-@app.post("/zapis/vlad")
-async def zapis_owner(request: Request) -> dict:
-    """Влад: the switch «Запись: вкл/выкл», places per time, closed days, the list and the sums."""
+@app.post("/seans/vlad")
+async def seans_owner(request: Request) -> dict:
+    """Влад: the switch «Аватар для посетителей: вкл/выкл», the talks and the sums."""
     from telepat.core import avatar_brain
-    if not rate_limiter.allow("zapis_vlad", _ip(request), limit=voice_connect_limit() * 4):
+    if not rate_limiter.allow("seans_vlad", _ip(request), limit=voice_connect_limit() * 4):
         raise HTTPException(status_code=429, detail="rate_limited", headers={"Retry-After": "60"})
     body = await _json(request)
     if not await _owner_of(body) and not await avatar_brain.owner_check(str(body.get("key") or ""), _ip(request)):
         raise HTTPException(status_code=403, detail="owner_key_required")
-    change = {k: body[k] for k in ("on", "mest", "close_day", "open_day", "cancel") if k in body}
-    if not change:
-        return await zapis.owner_view()
-    return await zapis.owner_set(**change)
+    if "on" in body:
+        return await seans.owner_set(on=bool(body["on"]))
+    return await seans.owner_view()
 
 
 @app.post("/avatar/karta")
@@ -466,9 +477,9 @@ async def owner_test_chart(request: Request) -> dict:
             "state": chart.state}
 
 
-@app.get("/zapis/vkl")
-async def zapis_is_on() -> dict:
-    return {"on": await zapis.is_on()}
+@app.get("/seans/vkl")
+async def seans_is_on() -> dict:
+    return {"on": await seans.is_on()}
 
 
 async def _json(request: Request) -> dict:
@@ -672,6 +683,7 @@ async def voice_socket(websocket: WebSocket) -> None:
     talk_until = None
     talk_minutes = None
     talk_name = ""
+    talk_kod = ""
     if door.locked():                     # 14.11: the server's own lock - the «owner=1» mark alone is not enough
         who = door.check(params.get("pass"))
         if who is None:
@@ -680,16 +692,16 @@ async def voice_socket(websocket: WebSocket) -> None:
             await websocket.close(code=1008, reason="pass required")
             return
         owner = who == "owner"
-        if who.startswith("zapis:"):      # 14.11: a paid consultation - its time must still be running
-            talk = await zapis.talk_of(who.split(":", 1)[1])
+        if who.startswith("seans:"):      # 30.11: a paid talk - minutes must still be left
+            talk = await seans.talk_of(who.split(":", 1)[1])
             if talk is None:
                 await websocket.accept()
                 await websocket.send_json({"type": "error", "stage": "pass", "message": "talk_over"})
                 await websocket.close(code=1008, reason="talk over")
                 return
-            talk_until = datetime.fromisoformat(talk["konets"])
-            talk_minutes = int(talk.get("minut") or 0) or None
-            talk_name = str(talk.get("imya") or "")
+            talk_kod = talk["kod"]
+            talk_until = datetime.now(timezone.utc) + timedelta(seconds=int(talk["sek"]))
+            talk_minutes = max(1, -(-int(talk["sek"]) // 60))
 
     voice_session = VoiceSession(
         websocket,
@@ -706,4 +718,10 @@ async def voice_socket(websocket: WebSocket) -> None:
         entry_iso=None,   # 30.11 (owner): the site entry second is never used - the chart is the press second
         entry_at=_entry_point(params),                         # 13.11: where the day card was built
     )
-    await voice_session.run()
+    try:
+        await voice_session.run()
+    finally:
+        # 30.11 (owner): his minutes go only while the talk goes - what is left stays on his code
+        if talk_kod and voice_session.clock_started:
+            left = (voice_session.talk_until - datetime.now(timezone.utc)).total_seconds()
+            await seans.set_left(talk_kod, left)
