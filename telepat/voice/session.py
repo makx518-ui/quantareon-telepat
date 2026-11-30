@@ -1570,6 +1570,12 @@ class VoiceSession:
             # 29.11 (owner): the «понял / хорошо / ясно - stops and waits» rule is gone; they are nods like «угу»
             if cut and cut.get("unsaid") and wants_the_rest(transcript):
                 self._trace("goes on after the cut", cut["unsaid"])
+                # 30.11 (owner's test): «Отлично, брат» over him vanished from the board («не расслышал») - his
+                # words are shown, and why the avatar answers them by simply going on
+                await self._send_quiet({"type": "transcript", "text": transcript, "final": True,
+                                        "language": turn_language or self._turn_language(), "turn_id": turn_id})
+                await self._send_quiet({"type": "tool", "text": f"«{transcript}» — кивок поверх него: "
+                                                                "остановился и договаривает с того места"})
                 self._response_task = asyncio.create_task(
                     self._respond_streaming("", turn_language=turn_language, turn_id=turn_id, heard_at=heard_at,
                                             fixed=cut["unsaid"]))

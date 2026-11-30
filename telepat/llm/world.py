@@ -617,7 +617,9 @@ _SKY_WORDS = re.compile(r"неб[оеау]\b|звёзд|звезд|планет|
 # so the day's method from the chart never switched on) - his day in plain words
 _DAY_ASK = re.compile(r"мо[йеё]м?\s+(дн|день)|день\s+(у\s+меня|мой|сложит|пройд|будет)|у\s+меня\s+(сегодня|завтра|день)|"
                       r"(сегодня|завтра)\s+у\s+меня|фон\s+дня|как\s+(пройд|сложит)|что\s+меня\s+(сегодня\s+)?ждёт|"
-                      r"что\s+меня\s+(сегодня\s+)?ждет|карт[аеуы]\b|карта\s+вход", re.I)
+                      r"что\s+меня\s+(сегодня\s+)?ждет|карт[аеуы]\b|карта\s+вход|"
+                      # 30.11 (owner's test): «расклад на весь день» was not taken for a question about his day
+                      r"расклад|(на\s+)?(весь|этот|сегодняшний)\s+день|на\s+сегодня|как\s+день", re.I)
 
 
 def asks_about_day(text: str) -> bool:

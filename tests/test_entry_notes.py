@@ -450,7 +450,7 @@ def test_his_day_is_told_by_the_method_when_the_notes_have_the_story():
     with_story = _sky_today_messages("## НАМЕРЕНИЕ\nx\n## РАССКАЗ О ДНЕ\nготовый рассказ")
     assert "Отвечай по методике, из своих заметок" in with_story and "РАССКАЗ О ДНЕ" in with_story
     # 29.11 (owner): on his tests astrology may be named; with a visitor - meaning only, unless asked
-    assert "лунный день" in with_story and "можешь называть и астрологию" in with_story
+    assert "лунный день" in with_story and "ОБЯЗАТЕЛЬНО называй астрологию" in with_story
     from telepat.llm.prompt import day_by_method
     assert "не упоминай астрологию" in day_by_method(False) and "астрологию" in day_by_method(True)
     without = _sky_today_messages("## НАМЕРЕНИЕ\nx")
