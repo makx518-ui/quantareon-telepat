@@ -987,7 +987,7 @@ def test_voice_cues_hear_pace_absolutes_and_returns() -> None:
     assert "коротко" in voice_cues("Да", 1.2, h) and "медленно" not in voice_cues("Да", 1.2, h)
 
 
-def test_the_talk_waits_for_the_first_chart_sections_and_the_clock_moves(monkeypatch) -> None:
+def test_the_talk_waits_for_the_whole_chart_and_the_clock_moves(monkeypatch) -> None:
     """24.11 (owner): the avatar starts when intention, karma and Moon are written; the paid time starts then."""
     import telepat.voice.session as voice_session
     from datetime import datetime, timedelta, timezone
@@ -1007,6 +1007,7 @@ def test_the_talk_waits_for_the_first_chart_sections_and_the_clock_moves(monkeyp
             for _ in range(3):
                 await asyncio.sleep(0.4)
                 session._entry.done += 1
+            session._entry.state = "ready"
         writer = asyncio.create_task(write())
         holding_seen = []
         waiter = asyncio.create_task(session._wait_for_chart_start())
@@ -1036,16 +1037,21 @@ def test_a_ready_chart_does_not_wait() -> None:
     assert not [m for m in websocket.messages if m.get("type") == "chart_wait"]
 
 
-def test_by_default_the_avatar_greets_at_once_without_waiting_for_the_chart() -> None:
-    """24.11 (owner): the greeting comes at once; the chart comes while they talk."""
-    import telepat.voice.session as voice_session
-
+def test_half_a_chart_is_not_enough() -> None:
+    """30.11 (owner): with half a chart the avatar talked nonsense - he waits for the whole one."""
     class Chart:
-        state, done = "reading", 0
+        state, done = "reading", 6
 
-    assert voice_session.CHART_START_SECTIONS == 0
     websocket = _FakeVoiceWebSocket()
     session = VoiceSession(websocket, user_id="u", session_id="s", language="ru")
     session._entry = Chart()
-    asyncio.run(session._wait_for_chart_start())
-    assert not [m for m in websocket.messages if m.get("type") == "chart_wait"] and session._holding is False
+
+    async def run():
+        async def finish():
+            await asyncio.sleep(0.3)
+            session._entry.state = "ready"
+        t = asyncio.create_task(finish())
+        await session._wait_for_chart_start()
+        await t
+    asyncio.run(run())
+    assert [m.get("state") for m in websocket.messages if m.get("type") == "chart_wait"] == ["start", "done"]

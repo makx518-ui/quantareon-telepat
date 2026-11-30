@@ -172,7 +172,7 @@ def entry_notes_wants_period(text: str) -> bool:
 # 24.11 (owner: «он же приветствует, когда я захожу, и разговор начинается») - the avatar greets at once and talks
 # as a psychologist while the chart comes; no waiting (0). The wait is kept only as an option.
 CHART_START_SECTIONS = int(os.getenv("TELEPAT_CHART_START_SECTIONS", "0"))
-CHART_WAIT_MAX = float(os.getenv("TELEPAT_CHART_WAIT_MAX", "300"))           # never wait longer than 5 minutes
+CHART_WAIT_MAX = float(os.getenv("TELEPAT_CHART_WAIT_MAX", "600"))           # never wait longer than 10 minutes
 PSY_EVERY = max(1, int(os.getenv("TELEPAT_PSY_EVERY", "1")))   # 24.11 (owner): from his first turn, every turn     # 24.11: the background psychologist, every N turns
 _CUE_SKIP = {"сейчас", "сегодня", "завтра", "который", "которые", "просто", "вообще", "значит", "потому", "только",
              "можно", "нужно", "будет", "делать", "говорю", "скажи", "смотри", "хорошо", "понял", "понятно", "спасибо",
@@ -1094,15 +1094,16 @@ class VoiceSession:
         """24.11 (owner): «аватар включается, когда пришли первые разделы карты; 10 минут — с его включения».
         Until the chart's first sections (intention, karma, Moon) are written, the page shows «Готовлю вашу карту…»,
         his words wait, and the paid time is moved by the wait."""
+        # 30.11 (owner): «Квантареон появляется, когда уже всё готово» - the whole chart, not its first sections
         chart = self._entry
-        if chart is None or chart.state in ("ready", "failed") or chart.done >= CHART_START_SECTIONS:
+        if chart is None or chart.state in ("ready", "failed"):
             return
         self._holding = True
         began = monotonic()
         await self._send_quiet({"type": "chart_wait", "state": "start"})
         try:
             while monotonic() - began < CHART_WAIT_MAX and not self._closed:
-                if chart.state in ("ready", "failed") or chart.done >= CHART_START_SECTIONS:
+                if chart.state in ("ready", "failed"):
                     break
                 await asyncio.sleep(1.0)
         finally:

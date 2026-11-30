@@ -379,38 +379,46 @@ async def seans_start(request: Request) -> dict:
     body = await _json(request)
     kod = seans.clean_code(body.get("kod"))
     user_id = str(body.get("user_id") or "")[:80]
-    if not user_id or await seans.talk_of(kod) is None:
+    talk = await seans.talk_of(kod) if user_id else None
+    if talk is None:
         raise HTTPException(status_code=403, detail="talk_over")
+    sek = int(talk.get("sek") or 0)
     place = _start_place(body)
     if place is None or not entry_notes.enabled():
-        return {"ok": True, "karta": False}
+        return {"ok": True, "karta": False, "sek": sek}
     if not await seans.chart_due(kod):
         chart = await entry_notes.press_chart(user_id)
         if chart is not None:
-            return {"ok": True, "karta": True, "moment": chart.moment.isoformat()}
+            return {"ok": True, "karta": True, "sek": sek, "moment": chart.moment.isoformat()}
     chart = await entry_notes.press_start(user_id, place)
-    return {"ok": True, "karta": chart is not None, "moment": chart.moment.isoformat() if chart else None}
+    return {"ok": True, "karta": chart is not None, "sek": sek, "moment": chart.moment.isoformat() if chart else None}
 
 
 @app.post("/seans/karta")
 async def seans_chart(request: Request) -> dict:
-    """While «Ожидайте, готовится ваша карта»: is it ready enough for the avatar to begin."""
+    """«Ожидайте. Ваша карта готовится.»: is the WHOLE chart read. 30.11 (owner): «Квантареон появляется, когда уже
+    всё готово» - with half a chart the avatar talked nonsense. Влад (his key or pass): his own press chart."""
     from telepat.astro import entry_notes
-    from telepat.voice.session import CHART_START_SECTIONS
+    from telepat.core import avatar_brain
     if not rate_limiter.allow("seans_karta", _ip(request), limit=voice_connect_limit() * 20):
         raise HTTPException(status_code=429, detail="rate_limited", headers={"Retry-After": "60"})
     body = await _json(request)
-    if await seans.talk_of(seans.clean_code(body.get("kod"))) is None:
-        raise HTTPException(status_code=403, detail="talk_over")
-    chart = await entry_notes.press_chart(str(body.get("user_id") or "")[:80])
+    if body.get("key") or body.get("pass"):
+        if not await _owner_of(body) and not await avatar_brain.owner_check(str(body.get("key") or ""), _ip(request)):
+            raise HTTPException(status_code=403, detail="owner_key_required")
+        chart = await entry_notes.owner_test_chart()
+    else:
+        if await seans.talk_of(seans.clean_code(body.get("kod"))) is None:
+            raise HTTPException(status_code=403, detail="talk_over")
+        chart = await entry_notes.press_chart(str(body.get("user_id") or "")[:80])
     if chart is None:
         return {"gotovo": True, "state": "none"}
     if chart.state not in ("ready", "failed"):
         snap = await entry_notes._snap_get(chart.key) if chart.key else None
         if snap:
             chart.apply(snap)
-    ready = chart.state in ("ready", "failed") or chart.done >= CHART_START_SECTIONS
-    return {"gotovo": ready, "state": chart.state, "done": chart.done, "need": CHART_START_SECTIONS}
+    return {"gotovo": chart.state in ("ready", "failed"), "state": chart.state, "done": chart.done,
+            "iz": len(entry_notes._SECTIONS)}
 
 
 def _start_place(body: dict) -> dict | None:
