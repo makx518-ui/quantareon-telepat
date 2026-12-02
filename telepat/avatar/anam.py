@@ -97,7 +97,7 @@ CALM_FACE_SPEAKING = (
     "Restrained, calm delivery. Eyes calm and naturally open - never squinting or narrowing, never wide. "
     "Eyebrows mostly still. Minimal facial expression: no grimaces, no smirks, no frowning. Lips move only "
     "as the speech needs. Head movement small and slow.")
-CALM_EXPRESSIVITY = 0.01      # 14.11 (owner): 1% - the minimum; the mouth and face still move with the speech (was 2%)
+CALM_EXPRESSIVITY = 0.0       # 02.12 (owner): use zero expressivity for the calm mode by default
 
 
 def calm_face_notes(expressivity: float | None = None) -> dict:
