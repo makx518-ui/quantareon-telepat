@@ -41,7 +41,8 @@ WIDE_AVATAR_ID = "eea104cb-a45b-465e-9795-ba5a7641ec93"
 # with QUANTAREON; uploaded with imageProcessing=preserve (the 1152x1152 square, our 3:2 frame in rows 128..896).
 # The site draws its twinkling stars and the circling zodiac figures over the sky (cabinet-avatar-stars.js).
 # On 28.11 all the older avatars above were deleted in Anam (their IDs stay here only as history).
-STARS_AVATAR_ID = "f9915d8a-c687-4137-b522-a56be31798fd"
+# 02.12 (owner): the same source and framing, with the collar lettering removed.
+STARS_AVATAR_ID = "b7fe83ac-b72e-473b-85fc-02129561f163"
 LOOKS = {"stars": STARS_AVATAR_ID, "default": DEFAULT_AVATAR_ID, "calm": CALM_AVATAR_ID, "green": GREEN_AVATAR_ID, "green-wide": GREEN_WIDE_AVATAR_ID,
          "green-clean": GREEN_CLEAN_AVATAR_ID, "natural": NATURAL_AVATAR_ID, "wide": WIDE_AVATAR_ID}
 DEFAULT_MODEL = "cara-4"
