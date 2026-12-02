@@ -807,13 +807,13 @@ async def _sverka(moment: datetime, place: dict, notes: str) -> tuple[str, int] 
 
 
 def chart_for(user_id: str | None, place: dict | None, entry_iso: str | None,
-              exact: bool = False) -> EntryChart | None:
+              exact: bool = False, *, fixed_moment: datetime | None = None) -> EntryChart | None:
     """The visitor's entry chart for today - the cached one, or a new one (not started yet).
     30.11 (owner): «карту только при нажатии оракула» - exact=True: the chart of this very second, its own
     reading; nothing is taken from an earlier chart of the same day."""
     if not place or place.get("lat") is None or place.get("lon") is None:
         return None
-    moment = entry_moment(entry_iso)
+    moment = fixed_moment if fixed_moment is not None else entry_moment(entry_iso)
     tz = place.get("tz") or "Europe/Samara"
     try:
         day = moment.astimezone(ZoneInfo(tz)).date().isoformat()
@@ -835,6 +835,24 @@ def chart_for(user_id: str | None, place: dict | None, entry_iso: str | None,
     chart.from_page = bool(entry_iso) and abs((moment - datetime.now(timezone.utc)).total_seconds()) > 1
     chart.key = (str(key[0]), str(key[1]))
     _CACHE[key] = chart
+    return chart
+
+
+async def paid_chart(ref: dict, *, start: bool = False) -> EntryChart:
+    """Restore the same chart until the paid code expires, including across browsers and restarts."""
+    moment = datetime.fromisoformat(ref["iso"])
+    chart = chart_for(ref["key"], ref["place"], ref["iso"], exact=True, fixed_moment=moment)
+    chart.from_page = True
+
+    if chart.state != "ready":
+        snap = await _snap_get(chart.key)
+        if snap:
+            chart.apply(snap)
+    if start and chart.state != "ready" and (chart._task is None or chart._task.done()):
+        async def keep_progress(_text: str) -> None:
+            if not _remote():
+                await _snap_put(chart.key, chart.snapshot())
+        chart.start(keep_progress)
     return chart
 
 

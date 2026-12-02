@@ -1,9 +1,8 @@
 """30.11 (owner): разговор с живым аватаром без записи.
 
 Как задумал Влад:
-  * Нажал на аватара -> окно «Разговор с Квантареоном · 10 минут — 750 ₽», поле «От кого» (обязательно:
-    «Игорь Д., Т-Банк») -> «Оплатить» -> номер и банк для перевода (касса движка, тариф avatar-10, ровно 750 ₽).
-  * Ловушка увидела перевод -> в окне его код (6 цифр, уже вставлен, можно скопировать) и «Начать».
+  * Разговор стоит 500 ₽. Касса даёт номер и банк для перевода после заполнения поля «От кого».
+  * После подтверждения перевода посетитель видит шестизначный код. Карта закрепляется за этим сеансом.
   * «Начать» -> с этой секунды считается карта (окно «Ожидайте, готовится ваша карта»), потом аватар.
   * Минуты считаются только пока идёт разговор. Оборвалось -> по коду (этот браузер помнит его сам, с другого
     устройства код вводят руками) можно вернуться и договорить остаток; каждый новый заход - новая карта.
@@ -32,11 +31,10 @@ logger = logging.getLogger(__name__)
 
 ENGINE_URL = os.getenv("TELEPAT_ENGINE_URL", "https://voice.quantareon.com").rstrip("/")
 TARIF = "avatar-10"
-PRICE = 750
+PRICE = 500
 SECONDS = 10 * 60
 CODE_DAYS = 7
 PAY_MINUTES = 15          # the cash desk keeps the order this long (engine: ТОЧНЫЕ_ЖИВЁТ_МИНУТ)
-CHART_AGAIN_MINUTES = 15  # «Продолжить» again within this - the same chart (no new Sonnet reading)
 OWNER_TZ = "Europe/Samara"
 _FIELD = "seans_db"
 BAD_TRIES = 20            # wrong codes per address per hour, then «too_many_tries»
@@ -45,6 +43,7 @@ BAD_WINDOW = 3600
 _lock = asyncio.Lock()
 _db: dict | None = None
 _bad: dict[str, list[float]] = {}
+_connected: set[str] = set()
 
 
 class SeansError(Exception):
@@ -103,6 +102,7 @@ def _reset_for_tests() -> None:
     global _db
     _db = None
     _bad.clear()
+    _connected.clear()
     avatar_brain._memory.pop(_FIELD, None)
 
 
@@ -144,7 +144,7 @@ def _new_code(db: dict) -> str:
 
 
 def _valid(s: dict, now: datetime) -> bool:
-    return (s.get("status") == "oplachen" and bool(s.get("kod")) and int(s.get("sek") or 0) > 5
+    return (s.get("status") == "oplachen" and bool(s.get("kod")) and int(s.get("sek") or 0) > 0
             and now < _from_iso(s["do"]))
 
 
@@ -169,6 +169,8 @@ async def _engine_order(who: str, ip: str) -> dict:
     data = r.json()
     if r.status_code != 200 or not data.get("nomer"):
         raise SeansError("kassa_" + str(data.get("reason") or r.status_code), 503)
+    if data.get("summa") != PRICE:
+        raise SeansError("kassa_price", 503)
     return data
 
 
@@ -245,7 +247,7 @@ async def by_code(kod: str) -> dict:
         raise SeansError("unknown", 404)
     if now >= _from_iso(s["do"]):
         raise SeansError("istek", 410)
-    if int(s.get("sek") or 0) <= 5:
+    if int(s.get("sek") or 0) <= 0:
         raise SeansError("vremya_vyshlo", 410)
     return _public(s)
 
@@ -257,19 +259,34 @@ async def talk_of(kod: str) -> dict | None:
     return s if s is not None and _valid(s, _now()) else None
 
 
-async def chart_due(kod: str) -> bool:
-    """«Начать» / «Продолжить»: a new chart for this entry, unless one was started for this code just now."""
+async def chart_ref(kod: str, place: dict | None = None) -> dict | None:
+    """Keep the original calculation coordinates and instant attached to the paid order."""
     async with _lock:
         db = await _load()
         s = next((s for s in reversed(db["seansy"]) if s.get("kod") == clean_code(kod)), None)
-        if s is None:
-            return False
-        last = s.get("karta_v")
-        if last and _now() - _from_iso(last) < timedelta(minutes=CHART_AGAIN_MINUTES):
-            return False
-        s["karta_v"] = _iso(_now())
-        await _save(db)
-        return True
+        if s is None or not _valid(s, _now()):
+            raise SeansError("talk_over", 410)
+        ref = s.get("chart_ref")
+        if ref is None and place is not None:
+            ref = {"key": "seans-" + s["id"], "iso": s.get("karta_v") or _iso(_now()), "place": place}
+            s["chart_ref"] = ref
+            try:
+                await _save(db)
+            except Exception:
+                s.pop("chart_ref", None)
+                raise
+        return ref
+
+
+def claim(kod: str) -> bool:
+    if kod in _connected:
+        return False
+    _connected.add(kod)
+    return True
+
+
+def release(kod: str) -> None:
+    _connected.discard(kod)
 
 
 async def set_left(kod: str, seconds: float) -> None:
@@ -303,7 +320,7 @@ async def owner_view() -> dict:
         paid = [s for s in db["seansy"] if s.get("kak") == "касса"]
 
         def total(since: datetime) -> int:
-            return sum(int((s.get("oplata") or {}).get("summa") or PRICE) for s in paid
+            return sum(int((s.get("oplata") or {}).get("summa") or 750) for s in paid
                        if _from_iso(s["oplachen_v"]) >= since)
         day0 = now.astimezone(tz).replace(hour=0, minute=0, second=0, microsecond=0)
         return {"on": bool(db["on"]), "seansy": rows,

@@ -1,4 +1,4 @@
-"""30.11 (owner): разговор с аватаром без записи - оплата 750 ₽, код на 7 дней, остаток минут."""
+"""Разговор с аватаром: оплата 500 ₽, код на 7 дней и сохранение остатка."""
 import asyncio
 from datetime import timedelta
 
@@ -13,7 +13,7 @@ def fresh(monkeypatch):
     paid = {}
 
     async def order(who, ip):
-        return {"nomer": "z" + who[:3], "summa": 750, "telefon": "+7 962 881-39-56", "bank": "Т-Банк", "imya": "А. Г."}
+        return {"nomer": "z" + who[:3], "summa": 500, "telefon": "+7 000 000-00-00", "bank": "Т-Банк"}
 
     async def status(order):
         return {"sostoyanie": "oplachen" if paid.get(order) else "zhdet"}
@@ -43,7 +43,7 @@ def test_who_is_required():
 def test_pay_code_and_minutes(fresh):
     run(seans.owner_set(on=True))
     o = run(seans.order("Игорь Д., Т-Банк", owner=False))
-    assert o["status"] == "zhdet" and o["oplata"]["summa"] == 750
+    assert o["status"] == "zhdet" and o["oplata"]["summa"] == 500
     s = run(seans.status(o["id"], o["kluch"]))
     assert s["status"] == "zhdet" and "kod" not in s
     with pytest.raises(seans.SeansError):
@@ -72,13 +72,60 @@ def test_code_lives_seven_days():
     assert e.value.reason == "istek"
 
 
-def test_new_chart_each_entry_but_not_twice_a_minute():
+def test_chart_is_bound_to_the_code_after_restarting():
     o = run(seans.order("Влад", owner=True))
-    assert run(seans.chart_due(o["kod"])) is True
-    assert run(seans.chart_due(o["kod"])) is False           # «Продолжить» pressed again at once - same chart
-    db = run(seans._load())
-    db["seansy"][-1]["karta_v"] = seans._iso(seans._now() - timedelta(minutes=20))
-    assert run(seans.chart_due(o["kod"])) is True             # came back later - a new chart
+    place = {"lat": 56.8, "lon": 53.2, "tz": "Europe/Samara"}
+    original = run(seans.chart_ref(o["kod"], place))
+    seans._db = None
+    assert run(seans.chart_ref(o["kod"], {"lat": 0, "lon": 0})) == original
+    assert run(seans.chart_ref(o["kod"])) == original
+
+
+def test_paid_code_cannot_open_two_voice_connections():
+    assert seans.claim("123456")
+    try:
+        assert not seans.claim("123456")
+    finally:
+        seans.release("123456")
+    assert seans.claim("123456")
+    seans.release("123456")
+
+
+def test_paid_voice_counts_only_after_first_audio(monkeypatch):
+    from telepat.voice import session as voice
+
+    moment = 100.0
+    monkeypatch.setattr(voice, "monotonic", lambda: moment)
+
+    async def verify():
+        nonlocal moment
+        v = object.__new__(voice.VoiceSession)
+        v._paid_seconds = 234
+        v._paid_started = v._paid_stopped = v._talk_timer = None
+        v._closed = False
+        packets = []
+
+        async def send(payload):
+            packets.append(payload)
+
+        async def watch():
+            return None
+
+        v._send_quiet = send
+        v._watch_the_clock = watch
+        moment = 150
+        assert not v.clock_started and v.seconds_left() == 234
+        await v._start_paid_clock()
+        moment = 162.8
+        await v._start_paid_clock()
+        assert packets == [{"type": "paid_clock", "left": 234}]
+        assert v.clock_started and v.seconds_left() == 222
+        v._paid_stopped = moment
+        moment = 900
+        assert v.seconds_left() == 222
+        await v._talk_timer
+
+    run(verify())
 
 
 def test_owner_view_counts_paid(fresh):
@@ -87,5 +134,5 @@ def test_owner_view_counts_paid(fresh):
     fresh["zАнн"] = True
     run(seans.status(o["id"], o["kluch"]))
     v = run(seans.owner_view())
-    assert v["on"] is True and v["itogo"]["razgovorov"] == 1 and v["itogo"]["vsego"] == 750
+    assert v["on"] is True and v["itogo"]["razgovorov"] == 1 and v["itogo"]["vsego"] == 500
     assert v["seansy"][0]["ot_kogo"] == "Анна К., Сбербанк"

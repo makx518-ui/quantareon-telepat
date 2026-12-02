@@ -347,7 +347,7 @@ async def seans_status(request: Request) -> dict:
         out = await seans.status(str(body.get("id") or ""), body.get("kluch"))
     except seans.SeansError as exc:
         _seans_fail(exc)
-    if out.get("status") == "oplachen" and out.get("sek", 0) > 5:
+    if out.get("status") == "oplachen" and out.get("sek", 0) > 0:
         out["pass"] = door.issue("seans:" + out["kod"])
     return out
 
@@ -372,26 +372,24 @@ async def seans_code(request: Request) -> dict:
 
 @app.post("/seans/start")
 async def seans_start(request: Request) -> dict:
-    """«Начать» / «Продолжить»: his entry chart from this very second (each new entry - a new chart)."""
+    """Start or recover the chart attached to the paid code."""
     from telepat.astro import entry_notes
     if not rate_limiter.allow("seans_start", _ip(request), limit=voice_connect_limit()):
         raise HTTPException(status_code=429, detail="rate_limited", headers={"Retry-After": "60"})
     body = await _json(request)
     kod = seans.clean_code(body.get("kod"))
-    user_id = str(body.get("user_id") or "")[:80]
-    talk = await seans.talk_of(kod) if user_id else None
-    if talk is None:
-        raise HTTPException(status_code=403, detail="talk_over")
-    sek = int(talk.get("sek") or 0)
-    place = _start_place(body)
-    if place is None or not entry_notes.enabled():
-        return {"ok": True, "karta": False, "sek": sek}
-    if not await seans.chart_due(kod):
-        chart = await entry_notes.press_chart(user_id)
-        if chart is not None:
-            return {"ok": True, "karta": True, "sek": sek, "moment": chart.moment.isoformat()}
-    chart = await entry_notes.press_start(user_id, place)
-    return {"ok": True, "karta": chart is not None, "sek": sek, "moment": chart.moment.isoformat() if chart else None}
+    if not entry_notes.enabled():
+        raise HTTPException(status_code=503, detail="chart_unavailable")
+    try:
+        ref = await seans.chart_ref(kod, _start_place(body))
+    except seans.SeansError as exc:
+        _seans_fail(exc)
+    if ref is None:
+        raise HTTPException(status_code=422, detail="browser_place_required")
+    chart = await entry_notes.paid_chart(ref, start=True)
+    elapsed = (datetime.now(timezone.utc) - chart.moment).total_seconds()
+    return {"ok": True, "karta": True, "state": "ready" if chart.state == "ready" else "counting",
+            "waiting": max(0, int(elapsed))}
 
 
 @app.post("/seans/karta")
@@ -408,9 +406,11 @@ async def seans_chart(request: Request) -> dict:
             raise HTTPException(status_code=403, detail="owner_key_required")
         chart = await entry_notes.owner_test_chart()
     else:
-        if await seans.talk_of(seans.clean_code(body.get("kod"))) is None:
-            raise HTTPException(status_code=403, detail="talk_over")
-        chart = await entry_notes.press_chart(str(body.get("user_id") or "")[:80])
+        try:
+            ref = await seans.chart_ref(seans.clean_code(body.get("kod")))
+        except seans.SeansError as exc:
+            _seans_fail(exc)
+        chart = await entry_notes.paid_chart(ref) if ref else None
     if chart is None:
         return {"gotovo": True, "state": "none"}
     if chart.state not in ("ready", "failed"):
@@ -487,7 +487,7 @@ async def owner_test_chart(request: Request) -> dict:
 
 @app.get("/seans/vkl")
 async def seans_is_on() -> dict:
-    return {"on": await seans.is_on()}
+    return {"on": await seans.is_on(), "checkout": 2}
 
 
 async def _json(request: Request) -> dict:
@@ -692,6 +692,7 @@ async def voice_socket(websocket: WebSocket) -> None:
     talk_minutes = None
     talk_name = ""
     talk_kod = ""
+    paid_chart = None
     if door.locked():                     # 14.11: the server's own lock - the «owner=1» mark alone is not enough
         who = door.check(params.get("pass"))
         if who is None:
@@ -701,6 +702,7 @@ async def voice_socket(websocket: WebSocket) -> None:
             return
         owner = who == "owner"
         if who.startswith("seans:"):      # 30.11: a paid talk - minutes must still be left
+            from telepat.astro import entry_notes
             talk = await seans.talk_of(who.split(":", 1)[1])
             if talk is None:
                 await websocket.accept()
@@ -708,28 +710,44 @@ async def voice_socket(websocket: WebSocket) -> None:
                 await websocket.close(code=1008, reason="talk over")
                 return
             talk_kod = talk["kod"]
+            try:
+                ref = await seans.chart_ref(talk_kod)
+            except seans.SeansError:
+                ref = None
+            paid_chart = await entry_notes.paid_chart(ref) if ref else None
+            if paid_chart is None or paid_chart.state != "ready" or not seans.claim(talk_kod):
+                await websocket.accept()
+                await websocket.send_json({"type": "error", "stage": "pass", "message": "paid_talk_unavailable"})
+                await websocket.close(code=1008, reason="paid talk unavailable")
+                return
             talk_until = datetime.now(timezone.utc) + timedelta(seconds=int(talk["sek"]))
             talk_minutes = max(1, -(-int(talk["sek"]) // 60))
 
-    voice_session = VoiceSession(
-        websocket,
-        user_id=params.get("user_id") or None,
-        session_id=params.get("session_id") or None,
-        language=params.get("language") or "ru",
-        audio_mode=params.get("audio"),
-        browser_vad=(params.get("vad") or "").lower() == "browser",
-        owner=owner,
-        talk_until=talk_until,
-        talk_minutes=talk_minutes,
-        talk_name=talk_name,
-        place=_voice_place(params),
-        entry_iso=None,   # 30.11 (owner): the site entry second is never used - the chart is the press second
-        entry_at=_entry_point(params),                         # 13.11: where the day card was built
-    )
+    voice_session = None
     try:
+        voice_session = VoiceSession(
+            websocket,
+            user_id=params.get("user_id") or None,
+            session_id=params.get("session_id") or None,
+            language=params.get("language") or "ru",
+            audio_mode=params.get("audio"),
+            browser_vad=(params.get("vad") or "").lower() == "browser",
+            owner=owner,
+            talk_until=talk_until,
+            talk_minutes=talk_minutes,
+            talk_name=talk_name,
+            paid_chart=paid_chart,
+            paid_seconds=int(talk["sek"]) if talk_kod else 0,
+            place=_voice_place(params),
+            entry_iso=None,
+            entry_at=_entry_point(params),
+        )
         await voice_session.run()
     finally:
         # 30.11 (owner): his minutes go only while the talk goes - what is left stays on his code
-        if talk_kod and voice_session.clock_started:
-            left = (voice_session.talk_until - datetime.now(timezone.utc)).total_seconds()
-            await seans.set_left(talk_kod, left)
+        if talk_kod:
+            try:
+                if voice_session is not None and voice_session.clock_started:
+                    await seans.set_left(talk_kod, voice_session.seconds_left())
+            finally:
+                seans.release(talk_kod)

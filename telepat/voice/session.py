@@ -285,6 +285,8 @@ class VoiceSession:
         talk_until: datetime | None = None,
         talk_minutes: int | None = None,
         talk_name: str = "",
+        paid_chart=None,
+        paid_seconds: int = 0,
     ) -> None:
         self.websocket = websocket
         # 14.11 (owner): a paid consultation by booking - the talk lasts exactly the paid minutes;
@@ -293,13 +295,16 @@ class VoiceSession:
         self.talk_minutes = talk_minutes
         self.talk_name = talk_name or ""      # 14.11 (owner): «если аватару приходит имя, он приветствует по имени»
         self._talk_timer: asyncio.Task | None = None
+        self._paid_seconds = paid_seconds
+        self._paid_started: float | None = None
+        self._paid_stopped: float | None = None
         self._itog = False            # 14.11: the next turn is the last-minute summary
         self._said_vy = False         # he speaks to the avatar on «вы» - the goodbye follows him
         # 13.11 (owner): the chart of the second he entered the site - read by Sonnet in the background,
         # kept by the avatar as quiet knowledge (telepat/astro/entry_notes.py)
         self.entry_iso = entry_iso
         self.entry_at = entry_at
-        self._entry = None
+        self._entry = paid_chart
         # 12.11 (owner): where the visitor is (the site's wheel: city, coordinates, time zone) - for the
         # avatar's sense of the world: his local time, the weather there, «здесь» for the tools
         self.place = place or None
@@ -553,6 +558,8 @@ class VoiceSession:
         if self._closed:
             return
         self._closed = True
+        if self._paid_started is not None:
+            self._paid_stopped = monotonic()
         self._audio_playback_active = False
         if self._talk_timer is not None and self._talk_timer is not asyncio.current_task():
             self._talk_timer.cancel()
@@ -1111,7 +1118,7 @@ class VoiceSession:
             await self._wait_for_chart_start()
             if self._closed:
                 return
-            if self.talk_until is not None and self._talk_timer is None:
+            if self.talk_until is not None and self._talk_timer is None and not self._paid_seconds:
                 self._talk_timer = asyncio.create_task(self._watch_the_clock())
             await self._say_fixed(text, self._turn_language())
             # 09.11 (owner): while he hears the greeting, Sonnet reads (and caches) its description
@@ -1316,7 +1323,21 @@ class VoiceSession:
     @property
     def clock_started(self) -> bool:
         """30.11: the paid clock began (the greeting was said) - only then his minutes are spent."""
-        return self._talk_timer is not None
+        return self._paid_started is not None if self._paid_seconds else self._talk_timer is not None
+
+    def seconds_left(self) -> int:
+        if self._paid_started is None:
+            return self._paid_seconds
+        end = self._paid_stopped if self._paid_stopped is not None else monotonic()
+        return max(0, self._paid_seconds - int(end - self._paid_started))
+
+    async def _start_paid_clock(self) -> None:
+        if not self._paid_seconds or self._paid_started is not None or self._closed:
+            return
+        self._paid_started = monotonic()
+        self.talk_until = datetime.now(timezone.utc) + timedelta(seconds=self._paid_seconds)
+        self._talk_timer = asyncio.create_task(self._watch_the_clock())
+        await self._send_quiet({"type": "paid_clock", "left": self._paid_seconds})
 
     def _clock_tail(self) -> str:
         if self.talk_until is None or not self.talk_minutes:
@@ -1947,6 +1968,8 @@ class VoiceSession:
                         step = PCM_SAMPLE_RATE * 2 // 2          # at most ~0.5 s per frame
                         for i in range(0, len(audio), step):
                             await self.websocket.send_bytes(audio[i:i + step])
+                            if self._paid_seconds and self._paid_started is None:
+                                await self._start_paid_clock()
                 await producer
                 await dispatcher
                 # 08.11: the answer was shortened - the history keeps only what he actually said
@@ -2080,6 +2103,8 @@ class VoiceSession:
             step = PCM_SAMPLE_RATE * 2 // 2
             for i in range(0, len(audio), step):
                 await self.websocket.send_bytes(audio[i:i + step])
+                if self._paid_seconds and self._paid_started is None:
+                    await self._start_paid_clock()
         if started:
             await self.websocket.send_json({"type": "audio_end", "turn_id": turn_id})
         else:
