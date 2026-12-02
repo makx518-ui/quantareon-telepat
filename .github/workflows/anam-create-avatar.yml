@@ -26,7 +26,7 @@ jobs:
           img = open("tools/anam/avatar-stars-2811-square.png", "rb").read()
           b = uuid.uuid4().hex
           parts = []
-          for k, v in (("displayName", "Quantareon Avatar Stars 2811 preserve"), ("imageProcessing", "preserve"), ("avatarModel", "cara-4")):
+          for k, v in (("displayName", "Quantareon Avatar Stars 2811 clean preserve"), ("imageProcessing", "preserve"), ("avatarModel", "cara-4")):
               parts.append(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
           parts.append(f'--{b}\r\nContent-Disposition: form-data; name="imageFile"; filename="avatar.png"\r\nContent-Type: image/png\r\n\r\n'.encode() + img + b"\r\n")
           parts.append(f"--{b}--\r\n".encode())
@@ -39,5 +39,5 @@ jobs:
               print("HTTP", e.code, e.read().decode()[:2000]); raise SystemExit(1)
           print("NEW_AVATAR_ID=" + str(data.get("id")))
           print("displayName:", data.get("displayName"), "| activeVersion:", data.get("activeVersion"))
-          print("imageUrl:", data.get("imageUrl"))
+          print("Landscape image available:", bool(data.get("landscapeImageUrl")))
           PY
