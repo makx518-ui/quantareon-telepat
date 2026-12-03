@@ -1,6 +1,7 @@
 """Разговор с аватаром: оплата 500 ₽, код на 7 дней и сохранение остатка."""
 import asyncio
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -89,6 +90,82 @@ def test_paid_code_cannot_open_two_voice_connections():
         seans.release("123456")
     assert seans.claim("123456")
     seans.release("123456")
+
+
+def test_paid_phrases_alternate_across_visitors_and_survive_reconnect(fresh):
+    async def paid(who):
+        order = await seans.order(who, owner=False)
+        fresh["z" + who[:3]] = True
+        return (await seans.status(order["id"], order["kluch"]))["kod"]
+
+    async def verify():
+        await seans.owner_set(on=True)
+        first = await paid("Игорь")
+        second = await paid("Анна")
+        owner = await seans.order("Влад", owner=True)
+        assert await seans.phrase_variant(owner["kod"]) == 0
+        assert await asyncio.gather(seans.phrase_variant(first), seans.phrase_variant(second)) == [0, 1]
+
+        # A resumed code keeps the same pair; a new paid talk advances the shared sequence.
+        seans._db = None
+        await seans.set_left(second, 240)
+        assert await seans.phrase_variant(second) == 1
+        returning = await paid("Игорь")
+        new_visitor = await paid("Мария")
+        assert await seans.phrase_variant(returning) == 0
+        assert await seans.phrase_variant(new_visitor) == 1
+
+    run(verify())
+
+
+def test_paid_phrase_pair_is_used_for_open_and_close(monkeypatch):
+    from telepat.voice import session as voice
+
+    async def verify():
+        offered = []
+        spoken = []
+        packets = []
+
+        async def variant(code):
+            assert code == "123456"
+            return 1
+
+        async def greet(text):
+            offered.append(text)
+
+        async def say(text, language):
+            assert language == "ru"
+            spoken.append(text)
+
+        async def send(payload):
+            packets.append(payload)
+
+        async def noop(*args):
+            pass
+
+        monkeypatch.setattr(voice.seans, "phrase_variant", variant)
+        monkeypatch.setattr(voice, "orchestrator", SimpleNamespace(note_opener=lambda **kwargs: None))
+        v = object.__new__(voice.VoiceSession)
+        v.audio_mode = "pcm"
+        v.owner = v._opened = v._said_vy = False
+        v._paid_code = "123456"
+        v.user_id, v.session_id, v.language = "visitor", "session", "ru"
+        v.talk_until = seans._now() - timedelta(seconds=1)
+        v._here = lambda: None
+        v._trace = lambda *args: None
+        v._start_entry_chart = lambda **kwargs: None
+        v._open_after_chart = greet
+        v._say_fixed, v._send_quiet, v._wait_quiet, v.close = say, send, noop, noop
+        v._turn_language = lambda: "ru"
+        await v._handle_control('{"type":"open"}')
+        await v._opening_task
+        monkeypatch.setattr(voice, "asyncio", SimpleNamespace(sleep=noop, CancelledError=asyncio.CancelledError))
+        await v._watch_the_clock()
+        assert offered == [voice.openers.PAID_PHRASES[1][0]]
+        assert spoken == [voice.openers.PAID_PHRASES[1][1]]
+        assert packets[-1] == {"type": "end", "reason": "time"}
+
+    run(verify())
 
 
 def test_paid_voice_counts_only_after_first_audio(monkeypatch):

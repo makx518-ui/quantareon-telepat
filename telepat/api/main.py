@@ -738,6 +738,7 @@ async def voice_socket(websocket: WebSocket) -> None:
             talk_name=talk_name,
             paid_chart=paid_chart,
             paid_seconds=int(talk["sek"]) if talk_kod else 0,
+            paid_code=talk_kod or None,
             place=_voice_place(params),
             entry_iso=None,
             entry_at=_entry_point(params),

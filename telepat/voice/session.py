@@ -15,6 +15,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 
 from telepat.avatar.models import AvatarRenderRequest
 from telepat.avatar.service import avatar_service
+from telepat.core import seans
 from telepat.core.models import ChatRequest
 from telepat.core.orchestrator import orchestrator
 from telepat.llm.router import ConversationUnavailableError
@@ -287,6 +288,7 @@ class VoiceSession:
         talk_name: str = "",
         paid_chart=None,
         paid_seconds: int = 0,
+        paid_code: str | None = None,
     ) -> None:
         self.websocket = websocket
         # 14.11 (owner): a paid consultation by booking - the talk lasts exactly the paid minutes;
@@ -296,6 +298,8 @@ class VoiceSession:
         self.talk_name = talk_name or ""      # 14.11 (owner): «если аватару приходит имя, он приветствует по имени»
         self._talk_timer: asyncio.Task | None = None
         self._paid_seconds = paid_seconds
+        self._paid_code = paid_code
+        self._paid_farewell: str | None = None
         self._paid_started: float | None = None
         self._paid_stopped: float | None = None
         self._itog = False            # 14.11: the next turn is the last-minute summary
@@ -528,7 +532,8 @@ class VoiceSession:
                 await asyncio.sleep(left)
             await self._wait_quiet(25.0)              # let him finish the sentence
             await self._send_quiet({"type": "zapis", "left": 0})
-            await self._say_fixed(BYE_PHRASE.format(tebe="вам" if self._said_vy else "тебе"), self._turn_language())
+            goodbye = self._paid_farewell or BYE_PHRASE.format(tebe="вам" if self._said_vy else "тебе")
+            await self._say_fixed(goodbye, self._turn_language())
             await asyncio.sleep(1.0)
             await self._wait_quiet(20.0)
             await self._send_quiet({"type": "end", "reason": "time"})
@@ -722,9 +727,18 @@ class VoiceSession:
         elif kind == "open" and self.audio_mode == "pcm" and not self._opened:
             # 09.11 (owner): he appeared - he greets first, a ready phrase (on the admin page: by name)
             self._opened = True
-            text = openers.pick(owner=self.owner, user_id=self.user_id,
-                                minutes=self.talk_minutes if self.talk_until is not None else None,
-                                name=self.talk_name)
+            if self._paid_code:
+                try:
+                    variant = await seans.phrase_variant(self._paid_code)
+                except seans.SeansError as exc:
+                    await self._send_quiet({"type": "error", "stage": "pass", "message": exc.reason})
+                    await self.close()
+                    return
+                text, self._paid_farewell = openers.PAID_PHRASES[variant]
+            else:
+                text = openers.pick(owner=self.owner, user_id=self.user_id,
+                                    minutes=self.talk_minutes if self.talk_until is not None else None,
+                                    name=self.talk_name)
             try:
                 orchestrator.note_opener(session_id=self.session_id, user_id=self.user_id,
                                          language=self.language, text=text)

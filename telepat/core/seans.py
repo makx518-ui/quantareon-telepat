@@ -259,6 +259,30 @@ async def talk_of(kod: str) -> dict | None:
     return s if s is not None and _valid(s, _now()) else None
 
 
+async def phrase_variant(kod: str) -> int:
+    """Choose one greeting and farewell for the paid talk, including any reconnects."""
+    async with _lock:
+        db = await _load()
+        s = next((s for s in reversed(db["seansy"]) if s.get("kod") == clean_code(kod)), None)
+        if s is None or not _valid(s, _now()):
+            raise SeansError("talk_over", 410)
+        if s.get("vladelec"):
+            return 0
+        if "phrase_variant" in s:
+            return s["phrase_variant"]
+
+        variant = db.get("next_phrase_variant", 0)
+        s["phrase_variant"] = variant
+        db["next_phrase_variant"] = 1 - variant
+        try:
+            await _save(db)
+        except (Exception, asyncio.CancelledError):
+            s.pop("phrase_variant", None)
+            db["next_phrase_variant"] = variant
+            raise
+        return variant
+
+
 async def chart_ref(kod: str, place: dict | None = None) -> dict | None:
     """Keep the original calculation coordinates and instant attached to the paid order."""
     async with _lock:
