@@ -656,4 +656,13 @@ def build_chat_messages(context: ContextPacket) -> list[dict[str, str]]:
             ),
         }
     )
+    # 05.12 (owner): «если он замолчал посреди ответа, через 5 сек продолжает с того же момента» - the brain that
+    # was answering went silent; another one goes on from the very word it stopped at
+    went = (context.response_style or {}).get("continue_from")
+    if went:
+        messages.append({"role": "system", "content": (
+            "Ты уже отвечаешь на это сообщение и вслух успел сказать: «" + str(went)[-1500:] + "». Дальше связь "
+            "прервалась. Продолжи ровно с того места, где остановился: если предложение не закончено — закончи его, "
+            "дальше говори то, что собирался. Не повторяй сказанное, не начинай заново, не извиняйся, не здоровайся "
+            "и не говори о прерывании.")})
     return messages

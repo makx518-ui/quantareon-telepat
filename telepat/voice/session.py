@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -358,6 +359,8 @@ class VoiceSession:
         self._audio_playback_active = False
         self._playback_turn_id: int | None = None
         self._turn_counter = 0
+        self._resume_task: asyncio.Task | None = None     # 05.12: goes on after 5 s of quiet
+        self._voice_down = False                          # 05.12: the voice failed - he answers in text
         self._active_turn_id: int | None = None
         self._connection_id = uuid4().hex
         self._closed = False
@@ -572,7 +575,8 @@ class VoiceSession:
         current = asyncio.current_task()
         tasks = [
             task
-            for task in (self._response_task, self._processor_task, self._opening_task, self._psy_task)
+            for task in (self._response_task, self._processor_task, self._opening_task, self._psy_task,
+                         self._resume_task)
             if task is not None and task is not current
         ]
 
@@ -979,6 +983,34 @@ class VoiceSession:
 
         asyncio.create_task(job())
 
+    async def _resume_when_quiet(self, cut: dict) -> None:
+        """05.12 (owner): the avatar was stopped (a stop word, a stray word, a noise) and then both are silent
+        RESUME_AFTER_QUIET seconds - it goes on by itself from where it stopped. His new words first: they answer."""
+        quiet = float(os.getenv("TELEPAT_RESUME_AFTER_QUIET", "5"))
+        while not self._closed:
+            await asyncio.sleep(0.25)
+            if self._pending_interrupt is not cut:
+                return                               # a new turn took it (his words, or a nod: he goes on)
+            now = monotonic()
+            if now - cut.get("at", now) > self.interrupt_memory_seconds:
+                return
+            last = max(cut.get("at", 0.0), self._last_interim_at, self._voice_end_at, self._speech_start_at)
+            busy = ((self._response_task is not None and not self._response_task.done())
+                    or self._he_speaks_now(now) or not self._transcripts.empty())
+            if busy or now - last < quiet:
+                continue
+            self._pending_interrupt = None
+            self._turn_counter += 1
+            self._active_turn_id = self._turn_counter
+            self._decided_at = now
+            self._trace(f"answer #{self._turn_counter} (quiet {quiet:.0f}s after the stop: goes on)", cut["unsaid"])
+            await self._send_quiet({"type": "tool", "text": f"Тишина {quiet:.0f} сек после остановки — "
+                                                            "договаривает с того места"})
+            self._response_task = asyncio.create_task(self._respond_streaming(
+                "", turn_language=self._turn_language(), turn_id=self._turn_counter, heard_at=now,
+                fixed=cut["unsaid"]))
+            return
+
     async def _tell_found_when_quiet(self) -> None:
         """When both are silent, the avatar goes on by itself with what was found; if a new turn starts
         first, the facts go into that answer instead (it takes self._found)."""
@@ -1210,6 +1242,11 @@ class VoiceSession:
         unsaid = _unsaid_part(turn.get("planned") or [], turn.get("buf") or "", heard)
         self._pending_interrupt = {"question": turn["question"], "spoken": heard, "unsaid": unsaid,
                                    "at": monotonic()}
+        # 05.12 (owner): «стоп, подожди - если тишина больше 5 сек, продолжает сам, с того же места»
+        if unsaid.strip():
+            if self._resume_task is not None and not self._resume_task.done():
+                self._resume_task.cancel()
+            self._resume_task = asyncio.create_task(self._resume_when_quiet(self._pending_interrupt))
         try:
             orchestrator.note_interrupted(session_id=self.session_id, user_id=self.user_id,
                                           language=self.language, question=turn["question"], spoken=heard)
@@ -1916,8 +1953,9 @@ class VoiceSession:
                     if ready:
                         async for chunk in _replay(ready):
                             await out.put(chunk)
-                    else:
-                        await self._voice_of(phrase, language, out, turn_id)
+                    elif not await self._voice_with_retry(phrase, language, out, turn_id):
+                        # 05.12 (owner): the voice did not come twice - he answers in text (subtitles)
+                        await out.put({"text": phrase})
                 except Exception as exc:
                     await out.put(exc)
                 finally:
@@ -1956,6 +1994,11 @@ class VoiceSession:
                     async for audio in chunks_of(out):
                         if turn_id != self._active_turn_id:
                             return
+                        if isinstance(audio, dict):
+                            # 05.12 (owner): «Извините, неполадки со звуком. Квантареон отвечает текстом» - the
+                            # phrase goes to the screen at the pace of speech; he is listened to as always
+                            await self._say_in_text(audio["text"], turn_id, spoken_turn)
+                            continue
                         if not audio:
                             continue
                         if not started and fixed is None and self.turn_judges:
@@ -2054,6 +2097,71 @@ class VoiceSession:
         except Exception as exc:
             logger.warning("Spoken response failed: %s", type(exc).__name__)
             await self._send_turn_error("response", type(exc).__name__, turn_id)
+
+    async def _voice_with_retry(self, phrase: str, language: str, out: asyncio.Queue, turn_id: int) -> bool:
+        """05.12 (owner): the voice of a phrase; nothing in VOICE_WAIT s - asked again on a fresh connection; nothing
+        again - False (the phrase goes to the screen). While the voice is down, one short try per phrase."""
+        wait = float(os.getenv("TELEPAT_VOICE_WAIT_SECONDS", "5"))
+        tries = [min(wait, 3.0)] if self._voice_down else [wait, wait]
+        for n, limit in enumerate(tries):
+            got: asyncio.Queue = asyncio.Queue()
+            done = object()
+
+            async def fetch() -> None:
+                try:
+                    await self._voice_of(phrase, language, got, turn_id)
+                except Exception as exc:
+                    await got.put(exc)
+                finally:
+                    await got.put(done)
+            task = asyncio.create_task(fetch())
+            try:
+                first = await asyncio.wait_for(got.get(), timeout=limit)
+            except asyncio.TimeoutError:
+                first = None
+            if first is None or first is done or isinstance(first, Exception):
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                why = "не пришёл за " + f"{limit:.0f}" + " сек" if first is None else \
+                    ("пустой" if first is done else type(first).__name__)
+                self._trace(f"voice try {n + 1} failed", why)
+                if n == 0 and len(tries) > 1:
+                    await self._send_quiet({"type": "tool", "text": f"Голос не пришёл ({why}) — прошу ещё раз"})
+                if self._http is not None:               # a hung kept-open connection: the next try is fresh
+                    with contextlib.suppress(Exception):
+                        await self._http.aclose()
+                    self._http = None
+                continue
+            if self._voice_down:
+                self._voice_down = False
+                await self._send_quiet({"type": "voice_back", "turn_id": turn_id})
+            await out.put(first)
+            while True:
+                item = await got.get()
+                if item is done:
+                    break
+                if isinstance(item, Exception):
+                    raise item
+                await out.put(item)
+            return True
+        if not self._voice_down:
+            self._voice_down = True
+            await self._send_quiet({"type": "tool", "text": "Голос не пришёл и со второго раза — отвечает текстом"})
+        return False
+
+    async def _say_in_text(self, phrase: str, turn_id: int, spoken_turn: dict) -> None:
+        """05.12 (owner): the voice is down - the phrase is shown under the avatar, at the pace of speech. It counts as
+        said (an interruption keeps where it stopped), and the turn goes on as if spoken."""
+        seconds = max(1.6, len(phrase) / 14.0)              # ~14 letters a second: the pace of his speech
+        begin = max(self._playback_until, monotonic())
+        if spoken_turn.get("t0") is None:
+            spoken_turn["t0"] = begin
+            self._playback_turn_id = turn_id
+        self._playback_until = begin + seconds
+        spoken_turn["phrases"].append([begin - spoken_turn["t0"], self._playback_until - spoken_turn["t0"], phrase])
+        await self.websocket.send_json({"type": "subtitle", "text": phrase, "ms": round(seconds * 1000),
+                                        "turn_id": turn_id})
+        await self.websocket.send_json({"type": "say", "text": phrase, "turn_id": turn_id})
 
     async def _voice_of(self, phrase: str, language: str, out: asyncio.Queue, turn_id: int) -> None:
         """The voice of one phrase from Yandex. 23.11 (owner: «верни, как было раньше») - as in the avatar before

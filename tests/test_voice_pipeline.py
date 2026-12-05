@@ -1055,3 +1055,94 @@ def test_half_a_chart_is_not_enough() -> None:
         await t
     asyncio.run(run())
     assert [m.get("state") for m in websocket.messages if m.get("type") == "chart_wait"] == ["start", "done"]
+
+
+def _resume_session(monkeypatch):
+    monkeypatch.setenv("TELEPAT_RESUME_AFTER_QUIET", "0.3")
+    session = VoiceSession(_FakeVoiceWebSocket(), user_id="u", session_id="s", language="ru")
+    said = []
+
+    async def respond(transcript, **kw):
+        said.append(kw.get("fixed"))
+    monkeypatch.setattr(session, "_respond_streaming", respond)
+    return session, said
+
+
+def test_stopped_avatar_goes_on_after_quiet(monkeypatch) -> None:
+    # 05.12 (owner): «стоп, подожди - если тишина больше 5 сек, продолжает сам, с того же места»
+    from time import monotonic
+    session, said = _resume_session(monkeypatch)
+
+    async def run():
+        cut = {"question": "Что по карте?", "spoken": "Асцендент в Стрельце.", "unsaid": "Луна в Скорпионе.",
+               "at": monotonic()}
+        session._pending_interrupt = cut
+        await asyncio.wait_for(session._resume_when_quiet(cut), timeout=3)
+        await session._response_task
+    asyncio.run(run())
+    assert said == ["Луна в Скорпионе."]
+    assert session._pending_interrupt is None
+
+
+def test_his_new_words_win_over_the_resume(monkeypatch) -> None:
+    from time import monotonic
+    session, said = _resume_session(monkeypatch)
+
+    async def run():
+        cut = {"question": "q", "spoken": "a", "unsaid": "b", "at": monotonic()}
+        session._pending_interrupt = cut
+        watcher = asyncio.create_task(session._resume_when_quiet(cut))
+        await asyncio.sleep(0.1)
+        session._pending_interrupt = None                # a new turn took it (he spoke)
+        await asyncio.wait_for(watcher, timeout=2)
+    asyncio.run(run())
+    assert said == []
+
+
+def _voice_session(monkeypatch, plan):
+    """plan: what each call of _voice_of does - 'hang' or 'ok'."""
+    monkeypatch.setenv("TELEPAT_VOICE_WAIT_SECONDS", "0.2")
+    websocket = _FakeVoiceWebSocket()
+    session = VoiceSession(websocket, user_id="u", session_id="s", language="ru")
+    calls = []
+
+    async def voice_of(phrase, language, out, turn_id):
+        what = plan[min(len(calls), len(plan) - 1)]
+        calls.append(what)
+        if what == "hang":
+            await asyncio.sleep(10)
+        await out.put(b"\x01\x02")
+    monkeypatch.setattr(session, "_voice_of", voice_of)
+    return session, websocket, calls
+
+
+def test_voice_is_asked_again_when_it_does_not_come(monkeypatch) -> None:
+    # 05.12 (owner): «если голос не пришёл - вторая попытка»
+    session, websocket, calls = _voice_session(monkeypatch, ["hang", "ok"])
+
+    async def run():
+        out: asyncio.Queue = asyncio.Queue()
+        ok = await session._voice_with_retry("Луна в Скорпионе.", "ru", out, 1)
+        return ok, out.get_nowait()
+    ok, chunk = asyncio.run(run())
+    assert ok and chunk == b"\x01\x02" and calls == ["hang", "ok"]
+    assert session._voice_down is False
+
+
+def test_voice_down_twice_answers_in_text_then_voice_comes_back(monkeypatch) -> None:
+    # 05.12 (owner): «потом — Извините, неполадки со звуком. Квантареон отвечает текстом»; голос вернулся - снова говорит
+    session, websocket, calls = _voice_session(monkeypatch, ["hang", "hang", "ok"])
+
+    async def run():
+        out: asyncio.Queue = asyncio.Queue()
+        first = await session._voice_with_retry("Луна в Скорпионе.", "ru", out, 1)
+        turn = {"t0": None, "phrases": []}
+        await session._say_in_text("Луна в Скорпионе.", 1, turn)
+        second = await session._voice_with_retry("Дальше голосом.", "ru", out, 2)
+        return first, second
+    first, second = asyncio.run(run())
+    assert first is False and second is True
+    kinds = [m.get("type") for m in websocket.messages if isinstance(m, dict)]
+    assert "subtitle" in kinds and "voice_back" in kinds
+    sub = next(m for m in websocket.messages if isinstance(m, dict) and m.get("type") == "subtitle")
+    assert sub["text"] == "Луна в Скорпионе." and sub["ms"] >= 1600

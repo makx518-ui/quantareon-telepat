@@ -197,3 +197,52 @@ async def test_groq_hanging_is_answered_by_sonnet_on_another_service(monkeypatch
         return [p async for p in router.stream(context, meta)]
     assert await asyncio.wait_for(first_words(), timeout=2) == ["Отвечаю."]
     assert meta["provider"] == "openrouter" and meta["fallback_from"] == first
+
+
+class _StopsMidway(_Streamer):
+    """05.12: starts the answer, then goes silent (Groq hung in the middle)."""
+
+    async def stream(self, context: ContextPacket, usage_sink: dict | None = None):
+        import asyncio
+        yield "Асцендент в Стрельце,"
+        await asyncio.sleep(60)
+        yield "никогда"
+
+
+class _GoesOn(_Streamer):
+    seen: dict = {}
+
+    async def stream(self, context: ContextPacket, usage_sink: dict | None = None):
+        _GoesOn.seen = dict(context.response_style)
+        yield "а Луна в Скорпионе."
+
+
+@pytest.mark.asyncio
+async def test_answer_stopped_midway_goes_on_from_the_same_word_on_another_service(monkeypatch) -> None:
+    # 05.12 (owner): «если он замолчал посреди ответа - через 5 сек продолжает с того же момента»
+    import asyncio
+    monkeypatch.setenv("TELEPAT_AVATAR_MID_STALL", "0.1")
+    router = LLMRouter()
+    for p in (_StopsMidway("qwen", "x"), _Streamer("groq", None), _GoesOn("openrouter", "x"), _Streamer("gemini", None)):
+        router.register(p)
+    monkeypatch.setattr(router, "_order", lambda requested=None: ["groq", "gemini"])
+    context = ContextPacket(session_id="s", user_id="u", language="ru", current_message="Что по карте?",
+                            intent="casual_conversation", response_style={"spoken": True, "brain": "qwen"})
+    meta: dict = {}
+
+    async def whole():
+        return [p async for p in router.stream(context, meta)]
+    pieces = await asyncio.wait_for(whole(), timeout=3)
+    assert "".join(pieces) == "Асцендент в Стрельце, а Луна в Скорпионе."
+    assert _GoesOn.seen["continue_from"] == "Асцендент в Стрельце,"
+    assert meta["mid_answer_rescue"] == "openrouter"
+
+
+def test_prompt_tells_the_rescuer_to_go_on_without_repeating() -> None:
+    from telepat.llm.prompt import build_chat_messages
+    context = ContextPacket(session_id="s", user_id="u", language="ru", current_message="Что по карте?",
+                            intent="casual_conversation", response_style={"spoken": True,
+                                                                           "continue_from": "Асцендент в Стрельце,"})
+    last = build_chat_messages(context)[-1]
+    assert last["role"] == "system" and "«Асцендент в Стрельце,»" in last["content"]
+    assert "Не повторяй сказанное" in last["content"]
