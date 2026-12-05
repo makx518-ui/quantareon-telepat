@@ -392,7 +392,7 @@ _SKY_TALK = re.compile(r"асцендент|\bградус|\bзнак\w*\s+зо�
 
 
 def render(text: str, table: dict[str, str], lead: str = "", used: list | None = None,
-           no_sky: bool = False) -> tuple[str, list[str]]:
+           no_sky: bool = False, signs_ok: bool = False) -> tuple[str, list[str]]:
     """The brain's text for the voice: its own numbers cut out, the labels replaced by the machine's values.
     Returns the text and the board's notes about what was cut or dropped. `lead` - the start of the sentence said in
     the piece before (the live avatar voices an answer in pieces: «Асцендент у тебя в Козероге,» | «двенадцатый…»)."""
@@ -406,7 +406,8 @@ def render(text: str, table: dict[str, str], lead: str = "", used: list | None =
     for n, sentence in enumerate(re.split(r"(?<=[.!?…])(?=\s)", text)):
         plain = _LABEL.sub(" ", ((lead + " ") if n == 0 and lead else "") + sentence)
         world = bool(_WORLD.search(plain)) and not _SKY_BODY.search(plain)
-        astro = bool(_ASTRO.search(plain)) or bool(_LABEL.search(sentence))
+        # 05.12: he asked about astrology himself - a sign from the reading may be said (numbers still may not)
+        astro = (bool(_ASTRO.search(plain)) or bool(_LABEL.search(sentence))) and not signs_ok
         before = len(notes)
         start = len(out)
         pos = 0

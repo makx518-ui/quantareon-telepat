@@ -511,7 +511,7 @@ def test_he_asks_about_astrology_himself_and_gets_a_real_answer(fast, monkeypatc
     meta = s._entry_meta("А что у меня с Луной сейчас?")
     assert "АСТРОЛОГИЯ — ОН САМ СПРОСИЛ" in meta.get("astro_days", "") and "Луна в Скорпионе" in meta["astro_days"]
     said, _ = Mn.render("Луна у тебя в Скорпионе: чувства глубокие. А как это у тебя сейчас ощущается?",
-                        s._number_labels(), no_sky=not s.persona_owner and not s._sky_ok)
+                        s._number_labels(), no_sky=not s.persona_owner and not s._sky_ok, signs_ok=s._sky_ok)
     assert said.startswith("Луна у тебя в Скорпионе")                  # asked - answered
     meta = s._entry_meta("Мне тяжело, всё валится из рук.")
     assert "АСТРОЛОГИЯ" not in meta.get("astro_days", "") and not s._sky_ok   # not asked - the chart stays behind

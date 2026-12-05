@@ -2652,7 +2652,8 @@ class VoiceSession:
         from telepat.astro import machine_numbers
         try:
             return machine_numbers.render(text, self._number_labels(), lead,
-                                          no_sky=not self.persona_owner and not getattr(self, "_sky_ok", False))[0]
+                                          no_sky=not self.persona_owner and not getattr(self, "_sky_ok", False),
+                                          signs_ok=getattr(self, "_sky_ok", False))[0]
         except Exception as exc:                       # never stops the voice; the text then goes without numbers
             logger.warning("Machine numbers failed: %s", type(exc).__name__)
             return re.sub(r"\[\[[^\]]*\]\]|\d+", "", text)
@@ -2666,7 +2667,8 @@ class VoiceSession:
         used: list[str] = []
         try:
             said, notes = machine_numbers.render(text, self._number_labels(), lead, used,
-                                                 no_sky=not self.persona_owner and not getattr(self, "_sky_ok", False))
+                                                 no_sky=not self.persona_owner and not getattr(self, "_sky_ok", False),
+                                                 signs_ok=getattr(self, "_sky_ok", False))
         except Exception as exc:
             logger.warning("Machine numbers failed: %s", type(exc).__name__)
             return re.sub(r"\[\[[^\]]*\]\]|\d+", "", text)
