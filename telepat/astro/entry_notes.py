@@ -156,6 +156,7 @@ class EntryChart:
         self.lunar_day_till = ""       # ISO UTC: the next moonrise - the next lunar day begins
         self.moon_phase = ""           # 23.11: the Moon's phase in words (the machine)
         self.srok_read = ""            # 23.11 (owner): the whole perspective for Sonnet (each day's sense, transits)
+        self.facts: dict = {}          # 05.12 (owner): the machine's numbers - every spoken phrase is checked against them
         self._task: asyncio.Task | None = None
         self.key: tuple[str, str] = ("", "")   # (who, day) - the chart's name in the store
         self.board: list[str] = []             # every line for the board, in order (the reader writes them)
@@ -285,6 +286,19 @@ class EntryChart:
         return head + ("заметки готовы, все разделы у тебя выше." if not owner else
                        f"готова: Сонет прочитал все {n} разделов, они у тебя выше.")
 
+    def machine_facts(self) -> dict:
+        """05.12: the machine's numbers for the check of every phrase; an older chart (no facts kept) - rebuilt from
+        its hours, lunar day, ascendant and the reader's notes (written from the machine)."""
+        if self.facts and self.facts.get("bodies"):
+            return self.facts
+        from telepat.astro import facts_guard
+        key = (len(self.notes or ""), len(self.hours or []))
+        if getattr(self, "_facts_key", None) != key:
+            self._facts_cache = facts_guard.machine_facts("", self.hours, self.lunar_day, (self.notes, self.srok),
+                                                          asc=self.asc)
+            self._facts_key = key
+        return self._facts_cache
+
     # ── the knowledge given to the avatar on every turn
     def prompt_block(self, owner: bool = False, with_period: bool = True) -> str:
         """24.11 (owner's test: dates of the month in every answer about his nerves) - the week and month section
@@ -306,7 +320,8 @@ class EntryChart:
     def hours_table(self) -> str:
         rows = [f"дом {h['n']:>2} · {h['from']}–{h['to']}{' (уже завтра)' if h['next_day'] else ''} · "
                 f"{time_words(h['from'])} — {time_words(h['to'])} · {h['theme']}" for h in self.hours]
-        return ("ЕГО СУТКИ ПО ДОМАМ (машина, по его часам; это точнее, чем «Сегодня по часам» в заметках):\n"
+        return ("ЕГО СУТКИ ПО ДОМАМ (машина, по его часам; это точнее, чем «Сегодня по часам» в заметках; время дома "
+                "называй ровно как здесь, цифрами — например «до 13:13», сам не пересчитывай и не округляй):\n"
                 + "\n".join(rows))
 
     def house_now(self, now: datetime | None = None) -> str:
@@ -416,6 +431,10 @@ class EntryChart:
             self.lunar_day, self.lunar_day_till = data.get("lunnyy_den"), data.get("lunnyy_den_do") or ""
             self.moon_phase = data.get("faza") or ""
             self.srok_read = data.get("srok_chtenie") or ""
+            from telepat.astro import facts_guard
+            polka = data.get("polka", "")
+            day_texts = tuple(d.get("tekst", "") for d in self.days[:3])
+            self.facts = facts_guard.machine_facts(polka, self.hours, self.lunar_day, day_texts, asc=self.asc)
             await notify(f"Карта входа посчитана: асцендент {self.asc}")
             self.state = "reading"
             await self._read(data.get("polka", ""), notify)
@@ -599,7 +618,7 @@ async def owner_view() -> list[dict]:
 
 _SNAP_FIELDS = ("state", "asc", "srok", "days", "notes", "started", "cost", "from_page", "done", "read_from",
                 "section_at", "last_news", "last_text", "chars", "finish", "tokens", "broken", "board", "hours",
-                "lunar_day", "lunar_day_till", "moon_phase", "srok_read")
+                "lunar_day", "lunar_day_till", "moon_phase", "srok_read", "facts")
 
 
 def _remote() -> bool:

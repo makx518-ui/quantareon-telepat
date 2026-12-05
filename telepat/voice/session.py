@@ -9,6 +9,7 @@ import re
 
 import httpx
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from time import monotonic
 from uuid import uuid4
 
@@ -1913,6 +1914,8 @@ class VoiceSession:
                             # 12.11 (owner's test): «Слушаю, держу курс, продолжаем.» - empty work clichés
                             # are cut out on the server; a phrase made only of them is not said at all
                             phrase, buf = gpt_clean(to_spoken(piece)), buf[cut:]
+                            phrase = await self._machine_check(phrase, turn_id,     # 05.12: numbers - machine's only
+                                                               " ".join(spoken_turn["planned"]))
                             # 15.11 (owner's first booked talk): Qwen opened with «Слушаю тебя.» though its note
                             # forbids it - with a visitor such an empty opener is not said at all
                             if first and not self.owner and _EMPTY_OPENER.match(phrase or ""):
@@ -1930,6 +1933,8 @@ class VoiceSession:
                                     closed = True
                         spoken_turn["buf"] = "" if closed else to_spoken(web_lookup.strip_marks(buf))   # not yet a phrase
                     tail = gpt_clean(to_spoken(web_lookup.strip_marks(buf)))
+                    if tail:
+                        tail = await self._machine_check(tail, turn_id, " ".join(spoken_turn["planned"]))
                     spoken_turn["buf"] = ""
                     if not tail and first and not closed and written.strip():
                         tail = "Договорились."     # the whole answer was clichés: one short live word instead
@@ -2072,6 +2077,13 @@ class VoiceSession:
                 self.user_id = meta["user_id"]
             if meta.get("session_id"):
                 self.session_id = meta["session_id"]
+            if fixed is None and meta.get("reply") and self._entry is not None:
+                from telepat.astro import facts_guard
+                checked, _ = facts_guard.check(meta["reply"], self._entry.machine_facts(), self._chart_minutes())
+                if checked != meta["reply"]:
+                    orchestrator.note_checked_reply(session_id=self.session_id, user_id=self.user_id,
+                                                    language=language, written=meta["reply"], checked=checked)
+                    meta["reply"] = checked
             await self.websocket.send_json({
                 # 12.11: the board shows the answer without the cut clichés (what the voice really says)
                 "type": "reply", "text": (meta.get("reply") if fixed is not None else
@@ -2100,6 +2112,35 @@ class VoiceSession:
         except Exception as exc:
             logger.warning("Spoken response failed: %s", type(exc).__name__)
             await self._send_turn_error("response", type(exc).__name__, turn_id)
+
+    def _chart_minutes(self) -> int | None:
+        """Now, by the clock of the chart's place (a time «now» is a machine's time too)."""
+        chart = self._entry
+        try:
+            tz = ZoneInfo((chart.place or {}).get("tz") or "Europe/Samara") if chart is not None else None
+        except Exception:
+            tz = None
+        if tz is None:
+            return None
+        now = datetime.now(timezone.utc).astimezone(tz)
+        return now.hour * 60 + now.minute
+
+    async def _machine_check(self, phrase: str, turn_id: int, before: str = "") -> str:
+        """05.12 (owner): «всё, что касается цифр, идёт машинное». Before a phrase is voiced, every time, degree, house
+        and lunar day in it is checked against the machine's chart; what the machine does not have is replaced by its
+        own number. Whatever brain wrote it (Sonnet, Qwen, GPT)."""
+        if not phrase or self._entry is None:
+            return phrase
+        from telepat.astro import facts_guard
+        try:
+            checked, fixes = facts_guard.check(phrase, self._entry.machine_facts(), self._chart_minutes(), before)
+        except Exception as exc:                       # the check never stops the voice
+            logger.warning("Machine check failed: %s", type(exc).__name__)
+            return phrase
+        if fixes:
+            self._trace(f"machine check #{turn_id}", "; ".join(fixes))
+            await self._send_quiet({"type": "tool", "text": "Сверка с машиной: " + "; ".join(fixes)})
+        return checked
 
     async def _voice_with_retry(self, phrase: str, language: str, out: asyncio.Queue, turn_id: int) -> bool:
         """05.12 (owner): the voice of a phrase; nothing in VOICE_WAIT s - asked again on a fresh connection; nothing

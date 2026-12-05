@@ -1146,3 +1146,17 @@ def test_voice_down_twice_answers_in_text_then_voice_comes_back(monkeypatch) -> 
     assert "subtitle" in kinds and "voice_back" in kinds
     sub = next(m for m in websocket.messages if isinstance(m, dict) and m.get("type") == "subtitle")
     assert sub["text"] == "Луна в Скорпионе." and sub["ms"] >= 1600
+
+
+def test_every_phrase_is_checked_by_the_machine_before_it_is_voiced() -> None:
+    # 05.12 (owner): «всё, что касается цифр, идёт машинное» - whatever brain wrote the phrase
+    from types import SimpleNamespace
+    from telepat.astro import facts_guard
+    FACTS = facts_guard.machine_facts("", [{"n": 2, "from": "13:13", "to": "14:11"}], 26)
+    websocket = _FakeVoiceWebSocket()
+    session = VoiceSession(websocket, user_id="u", session_id="s", language="ru")
+    session._entry = SimpleNamespace(machine_facts=lambda: FACTS, place={"tz": "Europe/Samara"})
+    said = asyncio.run(session._machine_check("Потом до одиннадцати сорока трёх будет второй дом.", 4))
+    assert said == "Потом до 14:11 будет второй дом."
+    tools = [m["text"] for m in websocket.messages if m.get("type") == "tool"]
+    assert tools and tools[0].startswith("Сверка с машиной:")
