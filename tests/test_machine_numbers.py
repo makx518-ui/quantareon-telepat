@@ -128,3 +128,15 @@ def test_the_board_counts_the_old_day_left_out_of_memory_once():
     M.scrub(old, "s-mem")
     M.scrub(old, "s-mem")                                                 # the same memory every turn - counted once
     assert M.scrubbed("s-mem") == 2 and M.scrubbed("other") == 0
+
+
+def test_the_log_of_05_12_20_36_phrases():
+    # the owner's log 20:36-20:39 (Sonnet): own house numbers left holes, two own times slipped through
+    T2 = {"дом 1 до": "22:06", "дом 12 с": "17:36 завтра"}
+    assert M.render("Сейчас идёт первый дом, где человек выходит показать себя, он длится до [[дом 1 до]].", T2)[0] == (
+        "Сейчас идёт время, где человек выходит показать себя, он длится до 22:06.")
+    assert M.render("Ночь и рассвет, примерно до половины восьмого: корни, дом, близкие.", T2)[0] == (
+        "Ночь и рассвет: корни, дом, близкие.")
+    assert M.render("Самое плотное из них в начале второго: давит ответственность.", T2)[0] == (
+        "Самое плотное из них: давит ответственность.")
+    assert M.render("В начале второй недели станет легче.", T2) == ("В начале второй недели станет легче.", [])

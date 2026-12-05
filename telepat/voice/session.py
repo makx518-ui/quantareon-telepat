@@ -1384,17 +1384,11 @@ class VoiceSession:
         from telepat.psychology.supervisor import worth_reading
         last_said = next((x for who, x in reversed(self._dialog[:-1]) if who != "он"), "")
         worth, why = worth_reading(text, last_said)
-        self._psy_skipped = getattr(self, "_psy_skipped", [])
-        if not worth:
-            self._psy_skipped.append(text)
-            said = sum(len(x.split()) for x in self._psy_skipped)
-            if len(self._psy_skipped) >= 4 and said >= 25:
-                worth, why = True, f"{len(self._psy_skipped)} реплик без разбора подряд"
+        # 05.12 (owner's log 20:36: the safety pass woke it on questions about the chart) - no safety pass
         if not worth:
             if self.owner:
                 asyncio.create_task(self._send_quiet({"type": "tool", "text": f"Психолог в фоне: пропуск — {why}"}))
             return
-        self._psy_skipped = []
         if self._psy_task is None or self._psy_task.done():
             self._psy_why = why
             self._psy_task = asyncio.create_task(self._psy_read())
@@ -1600,7 +1594,8 @@ class VoiceSession:
             if ready:
                 out["astro_now"] += "\n\n" + "\n\n".join(ready)
             if self.owner:                                # 05.12 (owner): «чтобы всё было видно» - on the board
-                asyncio.create_task(self._tell_given(found))
+                with contextlib.suppress(RuntimeError):   # (no running loop - nothing to tell)
+                    asyncio.create_task(self._tell_given(found))
         except Exception as exc:
             logger.warning("Day position failed: %s", type(exc).__name__)
         block = self._entry.prompt_block(owner=self.owner, with_period=entry_notes_wants_period(transcript))
@@ -1640,9 +1635,13 @@ class VoiceSession:
         except Exception:
             return out
         if self._entry is None:
-            note = ("ЦИФРЫ — ТОЛЬКО ОТ МАШИНЫ. Карты у тебя нет — ни времени по небу, ни градусов, ни домов, ни лунного "
-                    "дня, ни дат не называй, своими цифрами и словами тоже. Время сейчас — только меткой [[сейчас]] = "
-                    + table.get("сейчас", "") + ".")
+            note = ("ЦИФРЫ — ТОЛЬКО ИЗ РАСЧЁТА. Карты у тебя нет — ни времени по небу, ни градусов, ни домов, ни "
+                    "лунного дня, ни дат не называй, своими цифрами и словами тоже. Время сейчас — только меткой "
+                    "[[сейчас]] = " + table.get("сейчас", "") + ".")
+        elif out.get("astro_notes"):
+            # 05.12 (owner's log 20:40, cost): the unchanging labels ride in the cached notes; only this minute's here
+            out["astro_notes"] = out["astro_notes"] + "\n\n" + machine_numbers.label_list(table, "static")
+            note = machine_numbers.label_list(table, "now")
         else:
             note = machine_numbers.label_list(table)
         out["astro_now"] = (out.get("astro_now", "") + "\n\n" + note).strip()

@@ -385,7 +385,10 @@ def build_chat_messages(context: ContextPacket) -> list[dict[str, str]]:
     # the description, so it stays one cached prefix for the whole talk (openrouter._cached marks it too)
     notes = (context.response_style or {}).get("astro_notes")
     if notes:
-        messages.append({"role": "system", "content": str(notes)})
+        # 05.12 (owner's log 20:40: 10 minutes ≈ 380 ₽): the notes and the unchanging labels are one cached block -
+        # openrouter._cached knows it by this first line (before, the line never matched: full price every answer)
+        messages.append({"role": "system", "content": "ЗНАНИЕ О СОБЕСЕДНИКЕ — карта входа, заметки и метки.\n"
+                                                      + str(notes)})
 
     # 09.11 (owner): a long talk keeps its thread - what was said before the last lines, in short
     summary = (context.response_style or {}).get("talk_summary")

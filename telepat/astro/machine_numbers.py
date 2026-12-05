@@ -125,7 +125,12 @@ _SIGN_WORD = (r"(?:Овн[еау]|Овен|Тельц[еау]|Телец|Бли�
               r"Рыб(?:ах|ы|ам)?)\b")
 
 # what the brain may not say itself; each pattern is cut out with the preposition before it
+_PART_OF_HOUR = (rf"(?:\b(?:до|после|к|около|в|с|со|примерно|где-то)\s+)?(?:\b(?:примерно|около)\s+)?"
+                 rf"(?:(?:в\s+)?половин\w*|(?:в\s+)?начал[еау]|(?:к\s+)?конц[уеа]|(?:в\s+)?середин[еуы]|четверт[иь]|"
+                 rf"без\s+(?:четверти|{_CARD}|\d{{1,2}}))\s+(?:{_ORD}|{_CARD})\b"
+                 rf"(?!\s+(?:недел|месяц|год|декад|дн[яеи]|половин|разговор|част|этап|раз))")
 _OWN_NUMBERS = [
+    re.compile(_PART_OF_HOUR + rf"(?:\s+{_DAYPART})?", re.I),                         # до половины восьмого
     re.compile(rf"(?:\b{_PREP}\s+)?\b(?:{_NUMBER}|\d{{1,2}})(?:-?(?:го|е|ое))?\s+(?:числ\w*|{_MONTH})", re.I),  # 12 декабря
     re.compile(rf"(?:\b{_PREP}\s+)?(?<![\d:.])\d{{1,2}}[:.]\d{{2}}(?![\d])(?:\s*{_DAYPART})?", re.I),   # 13:03, 12.12
     re.compile(rf"(?:\b{_PREP}\s+)?\b{_CARD}\s+(?:(?:ноль|нуля)\s+(?:{'|'.join(_UNITS)})|{_CARD})"
@@ -151,8 +156,10 @@ _WORLD = re.compile(r"погод|тепл[аоу]\b|мороз|цельси|\bп
                     r"курс|рубл|доллар|евро|юан|процент|м/с|давлен", re.I)
 _SKY_BODY = re.compile(r"асцендент|лунн|\bлун[аеуыо]\b|меркури|венер|марс|юпитер|сатурн|уран|нептун|плутон|хирон|"
                        r"знак|\bдом(?:а|е|у|ом|ов)?\b|карт[аеуы]\s+вход|вход", re.I)
+# the sky of a sentence: a body, an angle, a degree, the lunar day, the entry chart (05.12: not a plain «дом» - «корни,
+# дом, близкие» is his home; the brain's own house number is cut by its own pattern)
 _SKY = re.compile(r"асцендент|градус|лунн|\bлун[аеуыо]\b|меркури|венер|марс|юпитер|сатурн|уран|нептун|плутон|хирон|знак|"
-                  r"\bдом(?:а|е|у|ом|ов)?\b|карт[аеуы]\s+вход|вход", re.I)
+                  r"карт[аеуы]\s+вход|вход", re.I)
 # 05.12 (owner: «чтобы он не говорил: машина это мне дала — нахуй»): the kitchen is not said aloud
 _KITCHEN = re.compile(r"\bпо\s+машине\b|\bмашин(?:а|ы|е|у|ой|ная|ные|ных|ную|ного|ном|ным)\b|\bмашинн\w*|\bметк[аиуеой]\w*\b|"
                       r"\bсервер\w*\b|\bв\s+таблиц\w*\b|\bпо\s+таблиц\w*\b", re.I)
@@ -331,21 +338,32 @@ def _minutes(hhmm: str) -> int:
     return h * 60 + m
 
 
-def label_list(table: dict[str, str]) -> str:
-    """The labels for the brain's prompt, each with its value (so it knows which one to write)."""
+_NOW_LABELS = ("сейчас", "дом сейчас", "дом сейчас до")
+
+
+def label_list(table: dict[str, str], part: str = "all") -> str:
+    """The labels for the brain's prompt, each with its value (so it knows which one to write). part="static" - all but
+    the labels of this minute (they live in the cached block of the talk); part="now" - only those of this minute."""
     if not table:
         return ""
-    rows = [f"[[{k}]] = {v}" for k, v in table.items() if not k.startswith(("час ", "дата "))]
-    times = [k[4:] for k in table if k.startswith("час ")]
-    dates = [k[5:] for k in table if k.startswith("дата ")]
+    if part == "now":
+        return "МЕТКИ ЭТОЙ МИНУТЫ: " + "; ".join(f"[[{k}]] = {table[k]}" for k in _NOW_LABELS if k in table)
+    keys = [k for k in table if part == "all" or k not in _NOW_LABELS]
+    rows = [f"[[{k}]] = {table[k]}" for k in keys if not k.startswith(("час ", "дата "))]
+    times = [k[4:] for k in keys if k.startswith("час ")]
+    dates = [k[5:] for k in keys if k.startswith("дата ")]
     return ("ЦИФРЫ — ТОЛЬКО ИЗ РАСЧЁТА. Любое время, градус, номер дома, лунный день, дату и знак планеты пиши ТОЛЬКО "
             "меткой в двойных квадратных скобках, ровно как здесь; голос скажет на её месте точное значение. "
             "Слова «машина», «метка», «расчёт», «сервер», «таблица» вслух не говори никогда — говори от себя, как "
-            "живой человек: «карта на [[вход]]», а не «машина посчитала». "
-            "Своё число — цифрами или словами («тринадцать ноль три», «до четырёх», «двенадцатый градус», "
-            "«в седьмом доме», «двадцать шестой лунный день») — не пиши никогда: оно будет вырезано и не прозвучит. "
-            "Метки нет — число не называй, скажи смыслом («утром», «к вечеру»). Пример: «Сейчас идёт [[дом сейчас]]», "
-            "«Луна [[Луна]]», «карта посчитана на [[вход]]».\n"
+            "живой человек. Своё число — цифрами или словами («тринадцать ноль три», «до четырёх», «до половины "
+            "восьмого», «двенадцатый градус», «двадцать шестой лунный день») — не пиши никогда: оно будет вырезано. "
+            "НОМЕР ДОМА СЛОВАМИ («первый дом», «во втором доме», «двенадцатый дом») — ТОЖЕ своё число: пиши метку. "
+            "Метки нет — число не называй, скажи смыслом («утром», «к вечеру»).\n"
+            "Как правильно: «Карта на [[вход]], асцендент [[Асцендент]]». «Сейчас идёт [[дом сейчас]], до [[дом "
+            "сейчас до]]: ты в фокусе на себе». «Следом [[дом 2]]: деньги и своё». «С [[дом 4 с]] до [[дом 4 до]] — "
+            "дом и близкие». «Луна [[Луна]]». «Новолуние [[новолуние]]».\n"
+            "Как НЕЛЬЗЯ (вырежется): «сейчас идёт первый дом», «до восьми вечера», «примерно до половины восьмого», "
+            "«в начале второго».\n"
             + "\n".join(rows)
             + (("\nЛюбое время из заметок и расписания — меткой [[час ЧЧ:ММ]], только из этого списка: "
                 + ", ".join(times)) if times else "")
@@ -410,7 +428,7 @@ def render(text: str, table: dict[str, str], lead: str = "", used: list | None =
     said = "".join(out)
     said = re.sub(r"\b([Вв])о?\s+(?=(?:в|во)\s+(?:\S+\s+)?градус|(?:в|во)\s+\S+ом\s+(?:градус|доме))", "", said)
     if notes:                                         # what the cut left hanging: «примерно,», «Ближе внутри…»
-        said = re.sub(r"\b(?:примерно|приблизительно|где-то|ориентировочно)\s*(?=[,.!?…;])", "", said, flags=re.I)
+        said = re.sub(r"\b(?:примерно|приблизительно|где-то|ориентировочно)\s*(?=[,.!?…;:])", "", said, flags=re.I)
         said = re.sub(r"\b[Бб]лиже\s+(?!к\b|ко\b)", "", said)
     said = re.sub(r"\s+([,.!?…;:])", r"\1", re.sub(r"[ \t]{2,}", " ", said))
     said = re.sub(r"([,;:])\s*([,;:.!?…])", r"\2", said)
@@ -420,10 +438,18 @@ def render(text: str, table: dict[str, str], lead: str = "", used: list | None =
     return said, notes
 
 
+_HOUSE_CUT = re.compile(rf"\b{_HOUSE}", re.I)
+
+
 def _cut_own(chunk: str, notes: list[str], astro: bool) -> str:
     for rx in _OWN_NUMBERS:
         def cut(m: re.Match) -> str:
-            notes.append(f"своё число «{m.group(0).strip()}» — вырезано")
+            said = m.group(0).strip()
+            notes.append(f"своё число «{said}» — вырезано")
+            # 05.12 (owner's log 20:36: «Сейчас идёт, где человек…»): a house named by the brain itself leaves
+            # «время» in its place - the sentence keeps its shape, no number is said
+            if _HOUSE_CUT.search(said) and not re.match(r"дом", said, re.I):
+                return " в это время " if re.match(r"(?:в|во)\s", said, re.I) else " время "
             return " "
         chunk = rx.sub(cut, chunk)
     if astro:
