@@ -89,6 +89,12 @@ _WANTS_LONG = re.compile(
 VOICE_MAX = int(os.getenv("TELEPAT_VOICE_MAX_LETTERS", "240"))   # 05.12: Yandex v3 refuses more than 250 letters
 
 
+# 05.12 (owner): he asks about astrology himself - the avatar may answer it (as a wise psychologist who knows it)
+_ASKS_SKY = re.compile(r"астролог|гороскоп|натал|карт[аеуы]\b|по звёзд|по звезд|звёзды|звезды|планет|знак\w*\s+(?:зодиак|у меня)|"
+                       r"асцендент|\bлун(?:а|е|у|ы|о|ой|ою)\b|солнц|меркури|венер|марс|юпитер|сатурн|уран|нептун|плутон|хирон|"
+                       r"ретроград|аспект|транзит|новолун|полнолун|лунн\w*\s+д|\bдом[ае]?\b.{0,12}(?:карт|астролог)", re.I)
+
+
 def _voice_pieces(text: str, limit: int = VOICE_MAX) -> list[str]:
     """05.12 (owner's log 19:42, «Too long text» checked on Yandex: 240 letters - voice, 260 - error): a phrase longer
     than the limit is said in several pieces - by sentences, then by commas, then by words."""
@@ -1624,6 +1630,15 @@ class VoiceSession:
         now_hhmm = datetime.now(timezone.utc).astimezone(ZoneInfo((self._entry.place or {}).get("tz") or "Europe/Samara"))
         out["astro_now"] = machine_numbers.labelize(out["astro_now"], table).replace(
             now_hhmm.strftime("%H:%M"), "[[сейчас]]")
+        # 05.12 (owner: «если спросят про астрологию — не ограничивать, отвечать как мудрый психолог»): he asked about the
+        # sky himself - this turn the brain gets the astrological part of Sonnet's reading to answer from (nothing made up)
+        self._sky_ok = bool(visitor and _ASKS_SKY.search(transcript or ""))
+        if self._sky_ok:
+            astro = "\n\n".join(x for x in (entry_notes._section(self._entry.notes, t) for t in (
+                "НАМЕРЕНИЕ", "КАРМИЧЕСКАЯ ОСЬ", "ЛУНА", "СОЛНЦЕ", "ПЛАНЕТЫ", "НЕРВ ДНЯ", "СЦЕНАРИЙ НЕДЕЛИ")) if x)
+            if astro:
+                out["astro_days"] = ("АСТРОЛОГИЯ — ОН САМ СПРОСИЛ (разбор его карты; отвечай по нему понятно и коротко, "
+                                     "без цифр, часов и дат, ничего сверх этого не придумывай; потом — к нему):\n" + astro)
         days = self._entry.days_block(transcript) if self._entry.days and not visitor else ""
         if entry_notes.wants_period(transcript) and not visitor:   # 14.11: the 30 days only when he asks about them
             days = "\n\n".join(x for x in (days, self._entry.period_block()) if x)
@@ -2636,7 +2651,8 @@ class VoiceSession:
             return text
         from telepat.astro import machine_numbers
         try:
-            return machine_numbers.render(text, self._number_labels(), lead, no_sky=not self.persona_owner)[0]
+            return machine_numbers.render(text, self._number_labels(), lead,
+                                          no_sky=not self.persona_owner and not getattr(self, "_sky_ok", False))[0]
         except Exception as exc:                       # never stops the voice; the text then goes without numbers
             logger.warning("Machine numbers failed: %s", type(exc).__name__)
             return re.sub(r"\[\[[^\]]*\]\]|\d+", "", text)
@@ -2649,7 +2665,8 @@ class VoiceSession:
         from telepat.astro import machine_numbers
         used: list[str] = []
         try:
-            said, notes = machine_numbers.render(text, self._number_labels(), lead, used, no_sky=not self.persona_owner)
+            said, notes = machine_numbers.render(text, self._number_labels(), lead, used,
+                                                 no_sky=not self.persona_owner and not getattr(self, "_sky_ok", False))
         except Exception as exc:
             logger.warning("Machine numbers failed: %s", type(exc).__name__)
             return re.sub(r"\[\[[^\]]*\]\]|\d+", "", text)

@@ -494,3 +494,24 @@ def test_as_a_visitor_the_brain_sees_only_the_brief_in_plain_words(fast, monkeyp
         "Похоже, ты устал. Меркурий против Урана дёргает нервы. Что давит сильнее всего?", s._number_labels(),
         no_sky=not s.persona_owner)
     assert said == "Похоже, ты устал. Что давит сильнее всего?"
+
+
+def test_he_asks_about_astrology_himself_and_gets_a_real_answer(fast, monkeypatch):
+    # 05.12 (owner): «если спросят по астрологии — не ограничивать; отвечать как мудрый психолог»
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).parent))
+    import test_day_now as T
+    from telepat.astro import machine_numbers as Mn
+    c = T.chart()
+    c.notes = ("## 3. ЛУНА — ЭМОЦИОНАЛЬНЫЙ ФОН\nЛуна в Скорпионе: чувства глубокие, тянет разобраться до конца.\n"
+               "## 13. СВОДКА ДЛЯ ЖИВОГО РАЗГОВОРА\nустал держать всё на себе.\n")
+    s = VoiceSession(WS(), user_id="u", session_id="sky", language="ru", audio_mode="pcm", owner=True, as_visitor=True)
+    s._entry = c
+    meta = s._entry_meta("А что у меня с Луной сейчас?")
+    assert "АСТРОЛОГИЯ — ОН САМ СПРОСИЛ" in meta.get("astro_days", "") and "Луна в Скорпионе" in meta["astro_days"]
+    said, _ = Mn.render("Луна у тебя в Скорпионе: чувства глубокие. А как это у тебя сейчас ощущается?",
+                        s._number_labels(), no_sky=not s.persona_owner and not s._sky_ok)
+    assert said.startswith("Луна у тебя в Скорпионе")                  # asked - answered
+    meta = s._entry_meta("Мне тяжело, всё валится из рук.")
+    assert "АСТРОЛОГИЯ" not in meta.get("astro_days", "") and not s._sky_ok   # not asked - the chart stays behind
