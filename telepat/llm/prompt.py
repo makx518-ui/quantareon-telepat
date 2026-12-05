@@ -340,7 +340,7 @@ def _talk_began(context: ContextPacket):
 PAST_LINES = 14     # 12.11: how much of the past talk is kept as a memory
 
 
-def _past_note(past, began, memory=None) -> str:
+def _past_note(past, began, memory=None, session_id=None) -> str:
     first = _turn_time(past[0])
     ago = ""
     if first is not None:
@@ -351,8 +351,9 @@ def _past_note(past, began, memory=None) -> str:
     # 12.11 (owner's test) Qwen copied its own old answers word for word from the verbatim lines
     # 05.12 (owner): the old talk's chart (times, degrees, houses) is not carried into the new one
     from telepat.astro.machine_numbers import scrub
-    lines = (scrub(memory.strip()) if memory else "Что говорил собеседник:\n" + "\n".join(
-        "— " + scrub((t.content or "").strip()[:300]) for t in past if t.role == "user" and scrub(t.content or "")))
+    lines = (scrub(memory.strip(), session_id) if memory else "Что говорил собеседник:\n" + "\n".join(
+        "— " + scrub((t.content or "").strip()[:300], session_id) for t in past
+        if t.role == "user" and scrub(t.content or "", session_id)))
     return ("Твоя память о прошлом разговоре" + ago + ". Это прошлое: тот разговор закончился, сейчас идёт "
             "новый, он начался в " + _local(began).strftime("%H:%M") + " с твоего приветствия. Из прошлого "
             "бери смысл — что собеседник рассказывал, о чём договорились, что уже выяснили, — и если спросит "
@@ -405,7 +406,7 @@ def build_chat_messages(context: ContextPacket) -> list[dict[str, str]]:
         past, history = history[:cut][-PAST_LINES:], history[cut:]
     if past:
         messages.append({"role": "system", "content": _past_note(
-            past, began, (context.response_style or {}).get("past_summary"))})
+            past, began, (context.response_style or {}).get("past_summary"), getattr(context, "session_id", None))})
     for turn in history[-10:]:
         role = "assistant" if turn.role == "assistant" else "user"
         messages.append({"role": role, "content": turn.content})

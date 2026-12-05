@@ -446,3 +446,26 @@ def test_an_answer_cut_whole_is_answered_again_with_labels(fast, monkeypatch):
     entry = c.moment.astimezone(T.ZONE).strftime("%H:%M")
     assert voiced and voiced[0].startswith(f"Карта на {entry}, сейчас идёт") and "машин" not in " ".join(voiced).lower()
     assert any("отвечает заново" in t for t in ws.tools())
+
+
+def test_the_board_shows_what_the_brain_got_and_what_was_put_in(fast, monkeypatch):
+    # 05.12 (owner): «и в табло, чтобы всё было видно»
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).parent))
+    import test_day_now as T
+    c = T.chart()
+    s, ws, _ = make(monkeypatch, lambda n, ctx: [(0.01, "Карта на [[вход]], сейчас идёт [[дом сейчас]]. ")],
+                    lambda p: 0.05)
+    s._entry = c
+
+    async def run():
+        s._entry_meta("Что у меня в семь вечера и как с работой?")
+        await answer(s, text="Что у меня в семь вечера и как с работой?")
+        await asyncio.sleep(0.2)
+    asyncio.run(run())
+    tools = ws.tools()
+    given = next(t for t in tools if t.startswith("Мозгу дано из расчёта: сейчас "))
+    assert "«в семь вечера»" in given and "Тема «работа»" in given and "[[" not in given
+    put = next(t for t in tools if t.startswith("Цифры из расчёта в речи: "))
+    assert "вход → " in put and "дом сейчас → " in put

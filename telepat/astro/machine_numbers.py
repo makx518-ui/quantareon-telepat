@@ -361,7 +361,7 @@ def _norm(key: str) -> str:
     return k
 
 
-def render(text: str, table: dict[str, str], lead: str = "") -> tuple[str, list[str]]:
+def render(text: str, table: dict[str, str], lead: str = "", used: list | None = None) -> tuple[str, list[str]]:
     """The brain's text for the voice: its own numbers cut out, the labels replaced by the machine's values.
     Returns the text and the board's notes about what was cut or dropped. `lead` - the start of the sentence said in
     the piece before (the live avatar voices an answer in pieces: «Асцендент у тебя в Козероге,» | «двенадцатый…»)."""
@@ -387,6 +387,8 @@ def render(text: str, table: dict[str, str], lead: str = "") -> tuple[str, list[
             if value is None:
                 notes.append(f"метка [[{m.group(1)}]] — у машины её нет, не сказана")
             out.append(value or " ")
+            if value and used is not None:                # 05.12 (owner): the board shows what was put in
+                used.append(f"{m.group(1).strip()} → {value}")
             pos = m.end()
         out.append(sentence[pos:] if world else _cut_own(sentence[pos:], notes, astro))
         own = _LABEL.sub(" ", sentence)
@@ -441,7 +443,14 @@ _NOW_WORDS = re.compile(r"сегодня|сейчас|завтра|утр|веч
 _LIFE_WORDS = re.compile(r"натал|дирекц|прогресс|рожден|соляр|в жизни|по жизни|\b(?:19|20)\d{2}\b", re.I)
 
 
-def scrub(text):
+_SCRUBBED: dict[str, set] = {}          # session -> the old-day sentences left out of its memory (the board counts)
+
+
+def scrubbed(session_id: str | None) -> int:
+    return len(_SCRUBBED.get(session_id or "", ()))
+
+
+def scrub(text, session_id: str | None = None):
     """05.12 (owner: «суточный из старого не брать; беседы в памяти остаются»): a memory without the day of an older
     chart. A sentence with a time, a house, a lunar day, the entry chart, or a body of the sky with «сегодня / сейчас /
     вечером…» is left out; the rest of the talks (his life, the natal facts he gave himself) stays."""
@@ -456,6 +465,8 @@ def scrub(text):
                or (_ASTRO.search(sentence) and _NOW_WORDS.search(sentence) and not life)
                or (notes and not life))
         if day:
+            if session_id:
+                _SCRUBBED.setdefault(session_id, set()).add(hash(sentence.strip()))
             continue
         kept.append(sentence)
     return " ".join(kept).strip()

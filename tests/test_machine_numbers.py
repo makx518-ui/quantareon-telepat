@@ -121,3 +121,10 @@ def test_he_never_says_the_machine():
 def test_the_memory_keeps_his_home_drops_the_house_of_the_old_day():
     old = "Влад переезжает в новый дом в январе. Первый дом до восьми вечера. Дом корня пятый, Луна в нём."
     assert M.scrub(old) == "Влад переезжает в новый дом в январе."
+
+
+def test_the_board_counts_the_old_day_left_out_of_memory_once():
+    old = "Влад переезжает в новый дом. Первый дом до восьми вечера. Лунный день был двадцать шестой."
+    M.scrub(old, "s-mem")
+    M.scrub(old, "s-mem")                                                 # the same memory every turn - counted once
+    assert M.scrubbed("s-mem") == 2 and M.scrubbed("other") == 0

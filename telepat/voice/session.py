@@ -1595,9 +1595,12 @@ class VoiceSession:
         # server in the machine's table (the brain counts nothing itself)
         try:
             from telepat.astro import day_now
-            ready = [x for x in (day_now.brain_block(self._entry), day_now.moment_facts(self._entry, transcript)) if x]
+            found = day_now.moment_facts(self._entry, transcript)
+            ready = [x for x in (day_now.brain_block(self._entry), found) if x]
             if ready:
                 out["astro_now"] += "\n\n" + "\n\n".join(ready)
+            if self.owner:                                # 05.12 (owner): «чтобы всё было видно» - on the board
+                asyncio.create_task(self._tell_given(found))
         except Exception as exc:
             logger.warning("Day position failed: %s", type(exc).__name__)
         block = self._entry.prompt_block(owner=self.owner, with_period=entry_notes_wants_period(transcript))
@@ -2494,6 +2497,13 @@ class VoiceSession:
                     meta["reply"] = said
             if self.owner and getattr(self, "_cost", None) is not None:
                 asyncio.create_task(self._tell_cost())
+            if self.owner:                                    # 05.12: the old day left out of his memory
+                from telepat.astro import machine_numbers as _mn
+                gone = _mn.scrubbed(self.session_id)
+                if gone > getattr(self, "_scrub_seen", 0):
+                    self._scrub_seen = gone
+                    asyncio.create_task(self._send_quiet({"type": "tool", "text": (
+                        f"Память: из прошлых бесед не взято фраз старой суточной карты — {gone}")}))
             await self.websocket.send_json({
                 # 12.11: the board shows the answer without the cut clichés (what the voice really says)
                 "type": "reply", "text": (meta.get("reply") if fixed is not None else
@@ -2522,6 +2532,23 @@ class VoiceSession:
         except Exception as exc:
             logger.warning("Spoken response failed: %s", type(exc).__name__)
             await self._send_turn_error("response", type(exc).__name__, turn_id)
+
+    async def _tell_given(self, found: str) -> None:
+        """The board: what the brain was given from the calculation this turn - the house now and every moment he named,
+        with the real values (the brain sees them as labels)."""
+        try:
+            from telepat.astro import machine_numbers
+            table = self._number_labels()
+            now = "Мозгу дано из расчёта: сейчас " + table.get("дом сейчас", "—") + (
+                ", до " + table["дом сейчас до"] if table.get("дом сейчас до") else "")
+            lines = [now]
+            index = {machine_numbers._norm(k): v for k, v in table.items()}
+            for row in (found or "").split("\n")[1:]:           # labels -> values, his words untouched
+                lines.append(machine_numbers._LABEL.sub(lambda m: index.get(machine_numbers._norm(m.group(1)),
+                                                                            m.group(0)), row))
+            await self._send_quiet({"type": "tool", "text": " | ".join(x for x in lines if x)[:600]})
+        except Exception as exc:
+            logger.warning("Board given failed: %s", type(exc).__name__)
 
     async def _tell_cost(self) -> None:
         """05.12 (owner): after each answer - what the talk has cost so far and what 10 minutes would cost."""
@@ -2597,11 +2624,14 @@ class VoiceSession:
         if not text or not (language or "ru").lower().startswith("ru"):
             return text
         from telepat.astro import machine_numbers
+        used: list[str] = []
         try:
-            said, notes = machine_numbers.render(text, self._number_labels(), lead)
+            said, notes = machine_numbers.render(text, self._number_labels(), lead, used)
         except Exception as exc:
             logger.warning("Machine numbers failed: %s", type(exc).__name__)
             return re.sub(r"\[\[[^\]]*\]\]|\d+", "", text)
+        if used and self.owner:                           # 05.12 (owner): «чтобы всё было видно»
+            await self._send_quiet({"type": "tool", "text": "Цифры из расчёта в речи: " + "; ".join(used)[:400]})
         if notes:
             self._cut_turn = turn_id
             self._trace(f"numbers #{turn_id}", "; ".join(notes))
