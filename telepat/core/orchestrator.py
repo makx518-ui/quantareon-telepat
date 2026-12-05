@@ -155,7 +155,7 @@ class Orchestrator:
             if recalled:
                 session_store.set_user_memory(
                     session.session_id,
-                    compact_memory(recalled),
+                    compact_memory(recalled, session.session_id),
                 )
 
         context = build_context_packet(
@@ -309,7 +309,7 @@ class Orchestrator:
                     except BaseException:
                         return
                     if recalled:
-                        session_store.set_user_memory(sid, compact_memory(recalled))
+                        session_store.set_user_memory(sid, compact_memory(recalled, sid))
 
                 finished = set()
                 if budget > 0:

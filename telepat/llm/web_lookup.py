@@ -53,8 +53,10 @@ _ABOUT_CHART = re.compile(r"карт\w* вход|сонет|квантареон
 
 def safe_length(buf: str) -> int:
     """How much of the text can already be spoken: not a mark that has begun but not ended yet."""
-    cut = buf.find("[[")
-    if cut >= 0:
+    # 05.12 (owner's log 19:42: one 600-letter piece, Yandex «Too long text», the text window): a finished label
+    # ([[вход]], [[дом 1]]) stays in the text till the voice - only a mark still being written holds the cut
+    cut = buf.rfind("[[")
+    if cut >= 0 and "]]" not in buf[cut:]:
         return cut
     return len(buf) - 1 if buf.endswith("[") else len(buf)
 
@@ -67,7 +69,7 @@ def _today() -> str:
     return day_words(datetime.now(ZoneInfo("Europe/Samara")).date())
 
 
-async def look_up(query: str) -> str | None:
+async def look_up(query: str, session_id: str | None = None) -> str | None:
     """Fresh facts on the request, in Russian, a few short points (or None if nothing / failed)."""
     key = os.getenv("OPENROUTER_API_KEY", "").strip()
     if not key or not (query or "").strip():
@@ -92,7 +94,13 @@ async def look_up(query: str) -> str | None:
                 headers={"Authorization": f"Bearer {key}", "X-Title": "Quantareon live avatar",
                          "HTTP-Referer": "https://quantareon.com"})
             response.raise_for_status()
-            text = (response.json()["choices"][0]["message"].get("content") or "").strip()
+            data = response.json()
+            try:                                # 05.12 (owner): the talk's cost on his board
+                from telepat.observability import talk_cost
+                talk_cost.later(session_id, data.get("id"))
+            except Exception:
+                pass
+            text = (data["choices"][0]["message"].get("content") or "").strip()
     except Exception as exc:
         logger.warning("Web look-up failed: %s", type(exc).__name__)
         return None

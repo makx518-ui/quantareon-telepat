@@ -56,8 +56,8 @@ class WS:
 
 @pytest.fixture
 def fast(monkeypatch):
-    for k, v in {"TELEPAT_VOICE_FAIL_SECONDS": "1.0", "TELEPAT_VOICE_BACK_SECONDS": "0.4",
-                 "TELEPAT_TEXT_MIN_SECONDS": "0.05", "TELEPAT_TEXT_LETTERS_PER_SECOND": "2000",
+    for k, v in {"TELEPAT_VOICE_FAIL_SECONDS": "1.0", "TELEPAT_VOICE_SECOND_TRY_SECONDS": "0.5",
+                 "TELEPAT_VOICE_TROUBLE_SECONDS": "2.0", "TELEPAT_VOICE_TRIES_AT_ONCE": "10",
                  "TELEPAT_ANSWER_WATCH_SECONDS": "1.0", "TELEPAT_SPOKEN_SLOT_WAIT": "0.5",
                  "TELEPAT_CONVERSATION_PROVIDER": "mock"}.items():
         monkeypatch.setenv(k, v)
@@ -70,6 +70,7 @@ def make(monkeypatch, brain, voice):
     s = VoiceSession(ws, user_id="u", session_id=f"never-silent-{id(ws)}", language="ru", audio_mode="pcm", owner=True)
     s.turn_judges = False
     calls = {"n": 0}
+    calls_of: dict[str, int] = {}
 
     async def decide(text, **kw):
         s._brain.last_brain = "qwen"
@@ -87,8 +88,10 @@ def make(monkeypatch, brain, voice):
         meta["provider"] = "fake"
     monkeypatch.setattr(R.llm_router, "stream", stream)
 
-    async def voice_of(phrase, language, out, turn_id):
-        what = voice(phrase)
+    async def voice_of(phrase, language, out, turn_id, client=None):
+        calls_of.setdefault(phrase, 0)
+        calls_of[phrase] += 1
+        what = voice(phrase) if not callable(getattr(voice, "attempt", None)) else voice.attempt(phrase, calls_of[phrase])
         if what == "hang":
             await asyncio.sleep(3600)
         if what == "error":
@@ -100,6 +103,7 @@ def make(monkeypatch, brain, voice):
         for _ in range(2):
             await out.put(b"\0\0" * 2400)              # 0.05 s of voice each
     s._voice_of = voice_of
+    calls["voice"] = calls_of
     return s, ws, calls
 
 
@@ -140,45 +144,65 @@ def test_long_answer_whose_voice_comes_late_but_in_order_stays_voice(fast, monke
     assert said(ws) == PHRASES and not ws.of("subtitle")
 
 
-def test_one_phrase_without_voice_goes_as_text_the_rest_by_voice(fast, monkeypatch):
-    s, ws, _ = make(monkeypatch, long_answer, lambda p: "hang" if p == PHRASES[2] else 0.2)
-    asyncio.run(answer(s))
-    assert said(ws) == PHRASES                                        # the answer never stopped
-    assert [m["text"] for m in ws.of("subtitle")] == [PHRASES[2]]
-    assert ws.of("voice_back")                                        # the next phrase came by voice again
-    assert any("отвечает текстом" in t for t in ws.tools()) and any("Голос вернулся" in t for t in ws.tools())
+class Tries:
+    """A fake Yandex that answers by the try: plan(phrase, n) -> seconds | 'hang' | 'error'."""
+    def __init__(self, plan):
+        self.attempt = plan
+
+    def __call__(self, phrase):
+        return self.attempt(phrase, 1)
 
 
-def test_yandex_down_the_whole_answer_goes_as_text_without_waiting_per_phrase(fast, monkeypatch):
-    s, ws, _ = make(monkeypatch, long_answer, lambda p: "hang")
+def test_a_late_phrase_is_asked_again_in_parallel_and_the_first_sound_plays(fast, monkeypatch):
+    # 05.12 (owner: «убрать окно вообще; никогда не замолкал»): the first try hangs - the second, asked on a new
+    # connection, plays; no text on the screen, the answer goes on by voice
+    s, ws, calls = make(monkeypatch, long_answer, Tries(lambda p, n: "hang" if p == PHRASES[2] and n == 1 else 0.1))
     t0 = time.monotonic()
     asyncio.run(answer(s))
-    took = time.monotonic() - t0
-    assert [m["text"] for m in ws.of("subtitle")] == PHRASES
-    assert took < 1.0 + 9 * 0.4 + 1.5                                 # one 1 s wait, then the short checks only
+    assert said(ws) == PHRASES and not ws.of("subtitle") and not ws.of("voice_trouble")
+    assert calls["voice"][PHRASES[2]] == 2
+    assert any("прошу её ещё раз (попытка 2)" in t for t in ws.tools())
+    assert any("Голос пришёл с попытки 2" in t for t in ws.tools())
+    assert time.monotonic() - t0 < 6
 
 
-def test_a_yandex_error_goes_to_text_at_once(fast, monkeypatch):
-    s, ws, _ = make(monkeypatch, long_answer, lambda p: "error" if p == PHRASES[1] else 0.1)
+def test_a_yandex_error_is_asked_again(fast, monkeypatch):
+    s, ws, calls = make(monkeypatch, long_answer, Tries(lambda p, n: "error" if p == PHRASES[1] and n == 1 else 0.1))
     asyncio.run(answer(s))
-    sub = ws.of("subtitle")
-    assert [m["text"] for m in sub] == [PHRASES[1]] and sub[0]["_t"] < 1.0
-    assert said(ws) == PHRASES
+    assert said(ws) == PHRASES and not ws.of("subtitle")
+    assert any("Яндекс ответил ошибкой" in t for t in ws.tools())
+
+
+def test_a_phrase_is_never_dropped_it_is_asked_until_its_voice_comes(fast, monkeypatch):
+    # 05.12 (owner: «что, если 2 пропуска и уже ошибка? я сказал — больше минуты, и ша»)
+    s, ws, calls = make(monkeypatch, long_answer, Tries(lambda p, n: "hang" if p == PHRASES[2] and n <= 3 else 0.1))
+    asyncio.run(answer(s))
+    assert said(ws) == PHRASES and not ws.of("subtitle")            # nothing skipped
+    assert calls["voice"][PHRASES[2]] == 4
+    assert not ws.of("voice_trouble")                                 # less than a minute - no line
+
+
+def test_more_than_a_minute_without_voice_one_line_then_it_goes_and_the_answer_goes_on(fast, monkeypatch):
+    # TELEPAT_VOICE_TROUBLE_SECONDS is 2 s here (a minute in the talk); tries every 0.5 s - the 7th comes at 3 s
+    s, ws, calls = make(monkeypatch, long_answer, Tries(lambda p, n: "hang" if p == PHRASES[0] and n <= 6 else 0.1))
+    asyncio.run(answer(s, timeout=20))
+    assert [m["on"] for m in ws.of("voice_trouble")] == [True, False]
+    assert said(ws) == PHRASES and not ws.of("subtitle")
+
+
+def test_yandex_down_no_text_ever_the_line_shows_and_he_keeps_asking(fast, monkeypatch):
+    s, ws, calls = make(monkeypatch, long_answer, lambda p: "hang")
+    asyncio.run(answer(s, timeout=4))
+    assert [m["on"] for m in ws.of("voice_trouble")] == [True]
+    assert not ws.of("subtitle") and said(ws) == []
+    assert calls["voice"][PHRASES[0]] >= 6                            # still asking
 
 
 def test_the_voice_breaking_in_a_phrase_does_not_stop_the_answer(fast, monkeypatch):
     s, ws, _ = make(monkeypatch, long_answer, lambda p: "break" if p == PHRASES[3] else 0.1)
     asyncio.run(answer(s))
-    assert said(ws) == PHRASES
+    assert said(ws) == PHRASES and not ws.of("subtitle")
     assert any("оборвался посреди фразы" in t for t in ws.tools())
-
-
-def test_text_waits_to_be_read_before_the_next_phrase(fast, monkeypatch):
-    monkeypatch.setenv("TELEPAT_TEXT_MIN_SECONDS", "0.6")
-    s, ws, _ = make(monkeypatch, long_answer, lambda p: "hang" if p == PHRASES[0] else 0.1)
-    asyncio.run(answer(s))
-    sub, start = ws.of("subtitle")[0], ws.of("audio_start")[0]
-    assert start["_t"] - sub["_t"] >= 0.6                             # the voice starts after the text was read
 
 
 # ── rules 4 and 5: no silence after an interruption, the watchdog
@@ -332,7 +356,7 @@ def test_the_voice_says_only_the_machines_numbers(fast, monkeypatch):
              "Днём, примерно с часа до двух, может возникнуть сомнение, стоит ли этим делиться.",
              "Ближе к трём-четырём часам внутри станет яснее."]
     s, ws, _ = make(monkeypatch, lambda n, c: [(0.02, x + " ") for x in lines], lambda p: 0.1)
-    s._entry = SimpleNamespace(labels=lambda now=None: M.labels(facts, entry, "Europe/Samara", "", now),
+    s._entry = SimpleNamespace(labels=lambda now=None, words=False: M.labels(facts, entry, "Europe/Samara", "", now),
                                live_line=lambda owner=False: "", prompt_block=lambda **k: "", days=[], place={})
     asyncio.run(answer(s))
     voiced = " ".join(said(ws))
@@ -367,3 +391,81 @@ def test_vlad_hears_the_machine_first_then_the_brain(fast, monkeypatch):
     assert any(f"с {c.hours[0]['from']} до {c.hours[0]['to']}" in p for p in voiced)
     assert voiced[-1] == "Главное — вечер про тебя самого."
     assert any(t.startswith("Цифры говорит машина:") for t in ws.tools())
+
+
+def test_a_long_answer_with_labels_goes_by_phrases_never_too_long_for_yandex(fast, monkeypatch):
+    # 05.12 (owner's log 19:42): after the first label the answer was not cut into phrases - one 600-letter piece,
+    # Yandex «Too long text» (checked: 240 letters - voice, 260 - error), the text window came up
+    from datetime import timedelta
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).parent))
+    import test_day_now as T
+    c = T.chart()
+    long = ("Остаток суток идёт от асцендента [[Асцендент]], и это время про тебя самого. "
+            + " ".join(PHRASES) + " " + " ".join(PHRASES))
+    s, ws, _ = make(monkeypatch, lambda n, ctx: [(0.01, w + " ") for w in long.split(" ")],
+                    lambda p: "error" if len(p) > 250 else 0.02)
+    s._entry = c
+    monkeypatch.setattr(S.VoiceSession, "_machine_readout", lambda self, t: [])
+    asyncio.run(answer(s, text="Как будет остаток суток?"))
+    voiced = said(ws)
+    assert len(voiced) > 10 and all(len(p) <= 240 for p in voiced)
+    assert not ws.of("subtitle"), "no text window"
+    assert "[[" not in " ".join(voiced) and "в двадцать" not in voiced[0].split("асцендента")[0]
+
+
+def test_the_machine_speaks_only_when_he_asks_for_numbers():
+    from telepat.astro.day_now import asks_numbers
+    assert not asks_numbers("Остаток суток вот с этой минуты и до 12 ночи, как будет расклад")
+    assert not asks_numbers("Не надо всё это. Просто события, а по смыслу")
+    assert asks_numbers("Назови точное время домов") and asks_numbers("Во сколько сменится дом?")
+
+
+def test_an_answer_cut_whole_is_answered_again_with_labels(fast, monkeypatch):
+    # 05.12 (critic): the brain wrote only its own numbers - everything was cut; not «Договорились.», but once more
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).parent))
+    import test_day_now as T
+    c = T.chart()
+    answers = {1: [(0.01, "Машина посчитала карту на девятнадцать ноль ноль. ")],
+               2: [(0.01, "Карта на [[вход]], сейчас идёт [[дом сейчас]]. ")]}
+    s, ws, calls = make(monkeypatch, lambda n, ctx: answers.get(n, []), lambda p: 0.05)
+    s._entry = c
+
+    async def run():
+        await answer(s, text="На какое время карта?")
+        for _ in range(100):
+            if calls["n"] >= 2 and s._response_task.done():
+                break
+            await asyncio.sleep(0.05)
+    asyncio.run(run())
+    voiced = said(ws)
+    assert calls["n"] == 2 and "Договорились." not in voiced
+    entry = c.moment.astimezone(T.ZONE).strftime("%H:%M")
+    assert voiced and voiced[0].startswith(f"Карта на {entry}, сейчас идёт") and "машин" not in " ".join(voiced).lower()
+    assert any("отвечает заново" in t for t in ws.tools())
+
+
+def test_the_board_shows_what_the_brain_got_and_what_was_put_in(fast, monkeypatch):
+    # 05.12 (owner): «и в табло, чтобы всё было видно»
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).parent))
+    import test_day_now as T
+    c = T.chart()
+    s, ws, _ = make(monkeypatch, lambda n, ctx: [(0.01, "Карта на [[вход]], сейчас идёт [[дом сейчас]]. ")],
+                    lambda p: 0.05)
+    s._entry = c
+
+    async def run():
+        s._entry_meta("Что у меня в семь вечера и как с работой?")
+        await answer(s, text="Что у меня в семь вечера и как с работой?")
+        await asyncio.sleep(0.2)
+    asyncio.run(run())
+    tools = ws.tools()
+    given = next(t for t in tools if t.startswith("Мозгу дано из расчёта: сейчас "))
+    assert "«в семь вечера»" in given and "Тема «работа»" in given and "[[" not in given
+    put = next(t for t in tools if t.startswith("Цифры из расчёта в речи: "))
+    assert "вход → " in put and "дом сейчас → " in put

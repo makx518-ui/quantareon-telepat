@@ -38,7 +38,7 @@ def transcript(dialog: list[tuple[str, str]]) -> str:
     return "\n".join(("Он: " if who == "он" else "Аватар: ") + text for who, text in dialog if text)
 
 
-async def read(dialog: list[tuple[str, str]], portrait: str = "", before: str = "") -> str:
+async def read(dialog: list[tuple[str, str]], portrait: str = "", before: str = "", session_id: str | None = None) -> str:
     """Short notes for the avatar, or "" (never raises: the talk goes on without them)."""
     if not enabled() or not dialog:
         return ""
@@ -47,6 +47,7 @@ async def read(dialog: list[tuple[str, str]], portrait: str = "", before: str = 
             + ("\n\nТВОИ ПРОШЛЫЕ ЗАМЕТКИ (обнови их по новому):\n" + before if before else ""))
     body = {"model": MODEL, "max_tokens": MAX_TOKENS, "temperature": 0.4,
             "reasoning": {"effort": EFFORT},
+            "usage": {"include": True},
             "messages": [{"role": "system", "content": load_prompt("psy_notes.md")},
                          {"role": "user", "content": user}]}
     headers = {"Authorization": "Bearer " + os.environ["OPENROUTER_API_KEY"].strip(),
@@ -55,7 +56,17 @@ async def read(dialog: list[tuple[str, str]], portrait: str = "", before: str = 
         async with httpx.AsyncClient(timeout=TIMEOUT) as client:
             r = await client.post(OPENROUTER, headers=headers, json=body)
         r.raise_for_status()
-        text = ((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+        data = r.json()
+        try:                                    # 05.12 (owner): the talk's cost on his board
+            from telepat.observability import talk_cost
+            cost = (data.get("usage") or {}).get("cost")
+            if cost is not None:
+                talk_cost.add_openrouter(session_id, cost)
+            else:
+                talk_cost.later(session_id, data.get("id"))
+        except Exception:
+            pass
+        text = ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
         return text.strip()[:2500]
     except Exception as exc:
         logger.warning("Background psychologist failed: %s", type(exc).__name__)
