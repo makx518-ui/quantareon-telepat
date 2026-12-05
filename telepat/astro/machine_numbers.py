@@ -134,15 +134,14 @@ _OWN_NUMBERS = [
     re.compile(rf"(?:\b{_PREP}\s+)?\b(?:{_CARD}|\d{{1,2}})\s+час\w*(?:\s+{_CARD}\s+минут\w*)?(?:\s+{_DAYPART})?", re.I),
     re.compile(rf"(?:\b{_PREP}\s+)?\b(?:{_CARD}|\d{{1,2}})\s+{_DAYPART}\b", re.I),                         # семи вечера
     re.compile(rf"\b(?:а\s+)?не\s+{_CARD}(?=\s*[,.!?…;]|$)", re.I),                                  # а не одиннадцать
-    re.compile(rf"\b(?:в|во)\s+{_CARD}(?=\s*[,.!?…;]|$)", re.I),                                     # в одиннадцать.
-    re.compile(rf"\b(?:до|после|к|ко|около|с|со)\s+(?:{_CARD})\b(?!\s+(?:раз|шаг|вариант|минут|дн|недел|месяц|год|"
+    re.compile(rf"\b(?:в|во)\s+(?:{_CARD}|\d{{1,2}})(?=\s*[,.!?…;]|$)", re.I),                                     # в одиннадцать.
+    re.compile(rf"\b(?:до|после|к|ко|около|с|со)\s+(?:{_CARD}|\d{{1,2}}(?![\d.:]))\b(?!\s+(?:раз|шаг|вариант|минут|дн|недел|месяц|год|"
                rf"человек|слов|вопрос|част|сторон|вещ|дел))", re.I),                                     # до четырёх
     re.compile(rf"(?:\b{_PREP}\s+)?\b{_NUMBER}\s*(?:°|градус\w*)(?:\s+{_SIGN_WORD})?", re.I),             # 12-й градус
     re.compile(rf"(?:\b(?:в|во)\s+)?\b{_NUMBER}\s+{_HOUSE}", re.I),                                        # седьмой дом
     re.compile(rf"\b{_HOUSE}\s+(?:номер\s+)?(?:\d{{1,2}}|{_CARD})\b", re.I),                                # дом 7
     re.compile(rf"(?:\b{_PREP}\s+)?\b{_NUMBER}\s+лунн\w*\s+(?:день|дня|дне|дню|сутки|суток)", re.I),       # 26-й лунный
     re.compile(rf"(?:\b{_PREP}\s+)?\b(?:{_NUMBER}|\d{{1,2}})\s+(?:числ\w*|{_MONTH})", re.I),               # 12 декабря
-    re.compile(r"\d+"),                                                                                     # any digit
 ]
 # a sign of a body or of the ascendant is the machine's too («Асцендент у тебя в Козероге»)
 _BODY_SIGN = re.compile(rf"\b(?:в|во)\s+{_SIGN_WORD}\b", re.I)
@@ -320,17 +319,29 @@ def _cut_own(chunk: str, notes: list[str], astro: bool) -> str:
     return chunk
 
 
+# 05.12 (owner): «наши беседы в памяти остаются; главное — чтобы суточный не брал из старого». The memory keeps the
+# talks (what he told, the Uranus and the directions he gave himself, what was agreed); only the day of an old chart goes
+_DAY_WORDS = re.compile(r"лунн|фаз[аеуы]\s+лун|карт\w*\s+вход|\bвход\w*|посчита\w*|асцендент|\bдом(?:а|е|у|ом|ов)?\b|"
+                        r"сутк|суточ", re.I)
+_NOW_WORDS = re.compile(r"сегодня|сейчас|завтра|утр|вечер|ноч|днём|днем|этот день|этого дня|к обеду", re.I)
+_LIFE_WORDS = re.compile(r"натал|дирекц|прогресс|рожден|соляр|в жизни|по жизни|\b(?:19|20)\d{2}\b", re.I)
+
+
 def scrub(text):
-    """05.12 (owner's log: the new talk retold the old talk's chart - «Козерог, двенадцатый градус», «тринадцать ноль
-    три»): a past talk or a memory without the sky of an older chart. A sentence with a time, a degree, a house, a
-    lunar day, a date, a sign or a word of the chart (асцендент, Луна, дом, карта входа…) is left out."""
+    """05.12 (owner: «суточный из старого не брать; беседы в памяти остаются»): a memory without the day of an older
+    chart. A sentence with a time, a house, a lunar day, the entry chart, or a body of the sky with «сегодня / сейчас /
+    вечером…» is left out; the rest of the talks (his life, the natal facts he gave himself) stays."""
     if not isinstance(text, str) or not text:
         return text
     kept = []
     for sentence in re.split(r"(?<=[.!?…\n])\s+", text):
         notes: list[str] = []
-        _cut_own(_LABEL.sub(" ", sentence), notes, True)
-        if notes or _LABEL.search(sentence) or _SKY.search(sentence):
+        _cut_own(_LABEL.sub(" ", sentence), notes, False)
+        life = bool(_LIFE_WORDS.search(sentence))
+        day = (_DAY_WORDS.search(sentence) or _LABEL.search(sentence)
+               or (_ASTRO.search(sentence) and _NOW_WORDS.search(sentence) and not life)
+               or (notes and not life))
+        if day:
             continue
         kept.append(sentence)
     return " ".join(kept).strip()

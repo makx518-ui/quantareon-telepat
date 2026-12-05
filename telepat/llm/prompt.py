@@ -28,7 +28,7 @@ def build_context_payload(
         "response_style": {k: v for k, v in (context.response_style or {}).items()
                            if k not in ("talk_summary", "talk_started_at", "past_summary", "place",
                                         "weather_here", "found", "known", "astro_notes", "astro_days", "astro_now",
-                                        "voice_cues", "psy_notes")},
+                                        "voice_cues", "psy_notes", "machine_said")},
         "user_memory": context.user_memory,
         "astrofractal_summary": context.astro_summary,
         "current_message": context.current_message,
@@ -521,6 +521,11 @@ def build_chat_messages(context: ContextPacket) -> list[dict[str, str]]:
                 messages.append({"role": "system", "content": day_by_method(bool(style.get("owner"))).strip()})
         if style.get("astro_now"):             # 14.11: where the entry chart is right now - close to his words
             messages.append({"role": "system", "content": str(style["astro_now"])})
+        if style.get("machine_said"):          # 05.12 (owner): the machine's numbers were read aloud already
+            messages.append({"role": "system", "content": (
+                "МАШИНА ТОЛЬКО ЧТО СКАЗАЛА ЕМУ ВСЛУХ — в начале этого ответа, твоим голосом: «" + str(style["machine_said"])
+                + "». Не повторяй и не пересказывай эти цифры и перечень. Продолжи с новой фразы, 2–4 фразы: что это "
+                "значит для него сейчас — смыслом, без единого числа, времени, градуса и номера дома.")})
         # 24.11 (owner: «полноценный психолог»): the background psychologist's notes and how he speaks
         if style.get("psy_notes"):
             messages.append({"role": "system", "content": (

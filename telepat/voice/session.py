@@ -1534,6 +1534,15 @@ class VoiceSession:
                 return self._with_labels({"astro_now": entry_notes.no_chart_block(self.owner) + self._clock_tail()})
             return {}
         out = {"astro_now": self._entry.live_line(owner=self.owner) + self._clock_tail()}
+        # 05.12 (owner): «опора — только машинная»: this minute of his day and every moment he named, found by the
+        # server in the machine's table (the brain counts nothing itself)
+        try:
+            from telepat.astro import day_now
+            ready = [x for x in (day_now.brain_block(self._entry), day_now.moment_facts(self._entry, transcript)) if x]
+            if ready:
+                out["astro_now"] += "\n\n" + "\n\n".join(ready)
+        except Exception as exc:
+            logger.warning("Day position failed: %s", type(exc).__name__)
         block = self._entry.prompt_block(owner=self.owner, with_period=entry_notes_wants_period(transcript))
         if block:
             out["astro_notes"] = block
@@ -2005,6 +2014,22 @@ class VoiceSession:
                 # 22.11 (owner's launch log): the board's watchdog names the stage an answer is stuck on
                 await self._send_quiet({"type": "stage", "turn_id": turn_id, "stage": "think",
                                         "brain": route.brain if route else ""})
+                # 05.12 (owner): Влад asked about exact numbers - the machine's own sentences are said first, in the
+                # same voice; the brain then adds only the sense
+                machine_said = ""
+                lines = self._machine_readout(transcript) if not proactive else []
+                if lines:
+                    machine_said = " ".join(lines)
+                    meta["machine_said"] = machine_said
+                    self._trace(f"machine said #{turn_id}", machine_said)
+                    await self._send_quiet({"type": "tool", "text": "Цифры говорит машина: " + machine_said[:200]})
+                    for line in lines:
+                        spoken_turn["planned"].append(line)
+                        await phrases.put(line)
+                    timings["first_phrase_ms"] = round((monotonic() - heard_at) * 1000)
+                    await self._send_quiet({"type": "stage", "turn_id": turn_id, "stage": "phrase",
+                                            "ms": timings["first_phrase_ms"]})
+                    first = False
                 # 05.12 (owner): where an answer waits is written on the board - the brain race and the queue
                 meta["on_event"] = lambda text, _t=turn_id: (asyncio.get_event_loop().create_task(
                     self._send_quiet({"type": "tool", "text": text})) if _t == self._active_turn_id else None)
@@ -2022,6 +2047,7 @@ class VoiceSession:
                                           **self._entry_meta(transcript),
                                           **({"voice_cues": self._voice_cues} if self._voice_cues else {}),
                                           **({"psy_notes": self._psy_notes} if self._psy_notes else {}),
+                                          **({"machine_said": machine_said} if machine_said else {}),
                                           **({"proactive": True} if proactive else {}),
                                           **({"day_ready": True} if day_ready else {}),
                                           **({"itog": self.talk_minutes or True} if self._itog else {})}),
@@ -2251,6 +2277,8 @@ class VoiceSession:
             if fixed is None and meta.get("reply"):
                 # 05.12 (owner): the board and the talk's history keep what the voice said - the machine's numbers
                 said = self._numbers_quiet(web_lookup.strip_marks(meta["reply"]), language)
+                if meta.get("machine_said"):
+                    said = meta["machine_said"] + " " + said
                 if said != meta["reply"]:
                     orchestrator.note_checked_reply(session_id=self.session_id, user_id=self.user_id,
                                                     language=language, written=meta["reply"], checked=said)
@@ -2283,6 +2311,20 @@ class VoiceSession:
         except Exception as exc:
             logger.warning("Spoken response failed: %s", type(exc).__name__)
             await self._send_turn_error("response", type(exc).__name__, turn_id)
+
+    def _machine_readout(self, transcript: str) -> list[str]:
+        """05.12 (owner): «мне точные цифры для сверки» - Влад asked about the hours, the houses, the ascendant, the
+        Moon, the lunar day or a moment: the machine's sentences to say first. A visitor hears no numbers (none)."""
+        if not self.owner or self._entry is None or getattr(self._entry, "state", "") != "ready" or not transcript:
+            return []
+        if not self._turn_language().lower().startswith("ru"):
+            return []
+        try:
+            from telepat.astro import day_now
+            return day_now.readout(self._entry, transcript)
+        except Exception as exc:
+            logger.warning("Machine readout failed: %s", type(exc).__name__)
+            return []
 
     def _number_labels(self) -> dict[str, str]:
         """05.12 (owner: «все цифры машинные»): the labels the brain writes instead of numbers, with the machine's
