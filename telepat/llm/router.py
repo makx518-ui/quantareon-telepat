@@ -216,6 +216,7 @@ class LLMRouter:
                     raise
                 meta.setdefault("fallback_from", name)
                 meta["fallback_reason"] = "timeout" if isinstance(exc, asyncio.TimeoutError) else type(exc).__name__
+                _tell(meta, f"Мозг: {_BRAIN_RU.get(name, name)} не ответил ({meta['fallback_reason']}) — следующий")
                 continue
             runtime_metrics.record("llm", (perf_counter() - started) * 1000, ok=True, provider=name)
             if sink.get("usage") is not None:
@@ -258,6 +259,7 @@ async def _rest_with_rescue(router: "LLMRouter", context: ContextPacket, meta: d
             reason = "молчал " + f"{stall:.0f}".replace(".", ",") + " сек" if isinstance(exc, asyncio.TimeoutError) \
                 else type(exc).__name__
             logger.warning("LLM stream %s stalled mid-answer: %s", name, reason)
+            _tell(meta, f"Мозг: {_BRAIN_RU.get(name, name)} замолчал посреди ответа ({reason}) — передаю другому")
             with contextlib.suppress(Exception):
                 await pieces.aclose()
             break
@@ -288,6 +290,18 @@ async def _rest_with_rescue(router: "LLMRouter", context: ContextPacket, meta: d
             yield piece
         return
     raise TimeoutError("the answer stopped in the middle and no brain could go on")
+
+
+_BRAIN_RU = {"qwen": "Квин", "qwen2": "второй Квин", "groq": "GPT", "groq2": "второй GPT", "openrouter": "Сонет",
+             "openrouter2": "второй Сонет", "gemini": "Gemini", "openai": "OpenAI", "claude": "Claude"}
+
+
+def _tell(meta: dict, text: str) -> None:
+    """05.12 (owner): every step of choosing the brain on the board - where an answer waits is seen, not guessed."""
+    hook = meta.get("on_event") if isinstance(meta, dict) else None
+    if hook is not None:
+        with contextlib.suppress(Exception):
+            hook(text)
 
 
 async def _first_piece(name: str, candidate, context: ContextPacket):
@@ -333,11 +347,15 @@ async def _race_stream_impl(router: "LLMRouter", context: ContextPacket, meta: d
         elapsed = perf_counter() - started
         if two not in launched and (elapsed >= second_after or one in failures):
             launched.add(two)                                # the first one is stuck (or failed)
+            _tell(meta, f"Мозг: {_BRAIN_RU.get(one, one)} " + (f"ошибка ({failures[one]})" if one in failures else
+                  f"молчит {elapsed:.1f} с") + f" — спрашиваю {_BRAIN_RU.get(two, two)}")
             tasks[asyncio.ensure_future(_first_piece(two, second, context))] = two
             continue
         sonnets_failed = {one, two} <= set(failures)
         if backup_name and backup_name not in launched and (elapsed >= gpt_after or sonnets_failed):
             launched.add(backup_name)                        # both Sonnets silent or failed: Qwen (then GPT-120)
+            _tell(meta, f"Мозг: {_BRAIN_RU.get(one, one)} молчит {elapsed:.1f} с — подключаю "
+                        f"{_BRAIN_RU.get(backup_name, backup_name)}")
             tasks[asyncio.ensure_future(_first_piece(backup_name, router.get(backup_name), context))] = backup_name
             continue
         if not tasks or elapsed >= give_up:
@@ -366,9 +384,13 @@ async def _race_stream_impl(router: "LLMRouter", context: ContextPacket, meta: d
     if winner is None:
         for name, why in failures.items():
             logger.warning("LLM race: %s failed: %s", name, why)
+        _tell(meta, f"Мозг: никто не ответил за {perf_counter() - started:.0f} с" +
+              (" (" + ", ".join(f"{_BRAIN_RU.get(n, n)}: {w}" for n, w in failures.items()) + ")" if failures else ""))
         return
     name, candidate, sink, pieces, piece = winner
     meta["first_token_ms"] = round((perf_counter() - started) * 1000)
+    if name != one or meta["first_token_ms"] > 3000:
+        _tell(meta, f"Мозг: ответил {_BRAIN_RU.get(name, name)} через {meta['first_token_ms'] / 1000:.1f} с")
     if name == two:
         meta["route"] = {"openrouter": "первый Sonnet залип — ответил второй",
                          "qwen": "первый Квин залип — ответил второй"}.get(one, "первый GPT залип — ответил второй")
