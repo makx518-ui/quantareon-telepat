@@ -92,11 +92,11 @@ def test_stage_tells_the_truth_and_forbids_inventions():
     c = E.EntryChart(datetime(2026, 11, 13, 1, 18, tzinfo=timezone.utc), PLACE)
     c.notes, c.state, c.done = "## СУТЬ\nx\n## СФЕРЫ\ny", "reading", 2
     block = c.prompt_block(owner=True)
-    assert "Сонет пишет заметки" in c.live_line(owner=True) and "готово 2 из 12" in c.live_line(owner=True)
+    assert "Сонет пишет заметки" in c.live_line(owner=True) and "готово 2 из 13" in c.live_line(owner=True)
     assert "окно этапов" in block and "Сонет прочитал карту входа" in block
     assert "ни колёс" in block and "дни до входа" in block
     c.state, c.notes = "ready", "\n".join("## " + h + "\nx" for h in E._SECTIONS)
-    assert "Сонет прочитал все 12 разделов" in c.live_line(owner=True) and "заметки готовы" in c.live_line()
+    assert "Сонет прочитал все 13 разделов" in c.live_line(owner=True) and "заметки готовы" in c.live_line()
 
 
 def test_run_flow_with_fake_engine_and_sonnet(monkeypatch):
@@ -140,7 +140,7 @@ def test_run_flow_engine_down(monkeypatch):
     monkeypatch.setattr(E, "_engine", broken)
     c = E.EntryChart(datetime(2026, 11, 13, 1, 18, tzinfo=timezone.utc), PLACE)
     asyncio.run(c._run(notify))
-    assert c.state == "failed" and "оборвалось на 0 из 12" in told[-1] and "502" in c.broken
+    assert c.state == "failed" and "оборвалось на 0 из 13" in told[-1] and "502" in c.broken
     block = c.prompt_block(owner=True)
     assert "не удалось" in c.live_line(owner=True) and "заметок по небу нет" in c.live_line() and "ЗНАНИЕ О СОБЕСЕДНИКЕ" not in block
 
@@ -181,12 +181,12 @@ def test_live_line_says_exactly_what_is_ready():
     assert "ни одного раздела ещё нет" in c.live_line() and "Полной картины у тебя нет" in c.live_line()
     c.notes = "## НАМЕРЕНИЕ — АСЦЕНДЕНТ\nx\n## КАРМИЧЕСКАЯ ОСЬ\ny"
     line = c.live_line(owner=True)
-    assert "готово 2 из 12" in line and "готовы: НАМЕРЕНИЕ — АСЦЕНДЕНТ, КАРМИЧЕСКАЯ ОСЬ" in line and "ещё нет: ЛУНА — ЭМОЦИОНАЛЬНЫЙ ФОН" in line
+    assert "готово 2 из 13" in line and "готовы: НАМЕРЕНИЕ — АСЦЕНДЕНТ, КАРМИЧЕСКАЯ ОСЬ" in line and "ещё нет: ЛУНА — ЭМОЦИОНАЛЬНЫЙ ФОН" in line
     assert "прошлых разговорах — устарело" in line and "Сонет" not in c.live_line()
     c.state = "ready"
-    assert "только 2 из 12" in c.live_line()                         # ended early: said plainly
+    assert "только 2 из 13" in c.live_line()                         # ended early: said plainly
     c.notes = "\n".join("## " + h + "\nx" for h in E._SECTIONS)
-    assert "Сонет прочитал все 12 разделов" in c.live_line(owner=True)
+    assert "Сонет прочитал все 13 разделов" in c.live_line(owner=True)
     assert "Сейчас:" not in c.prompt_block(owner=True)             # the big block stays the same (cached)
 
 
@@ -221,8 +221,8 @@ def test_a_silent_sonnet_is_cut_off_and_never_left_at_reading(monkeypatch):
     monkeypatch.setattr(E.EntryChart, "_read", stuck_read)
     c = E.EntryChart(datetime(2026, 11, 14, 3, 51, tzinfo=timezone.utc), PLACE)
     asyncio.run(c._run(notify))
-    assert c.state == "ready" and "оборвалось на 2 из 12" in told[-1] and "молчал 180" in told[-1]
-    assert "только 2 из 12" in c.live_line(owner=True) and "молчал" in c.live_line(owner=True)
+    assert c.state == "ready" and "оборвалось на 2 из 13" in told[-1] and "молчал 180" in told[-1]
+    assert "только 2 из 13" in c.live_line(owner=True) and "молчал" in c.live_line(owner=True)
 
 
 def test_the_reading_outlives_the_talk(monkeypatch):
@@ -472,9 +472,9 @@ def test_a_section_with_another_dash_is_not_missing():
     """23.11 (owner's test): «ЛУНА – ЭМОЦИОНАЛЬНЫЙ ФОН» (en dash) counted as missing - the avatar lost the Moon."""
     c = E.EntryChart(datetime(2026, 11, 23, 5, 46, tzinfo=timezone.utc), PLACE)
     heads = [h.replace(" — ", " – ") for h in E._SECTIONS]
-    heads[-1] = "Если разговор пойдёт о..."
+    heads[11] = "Если разговор пойдёт о..."
     c.state, c.notes = "ready", "\n".join("## " + h + "\nx" for h in heads)
-    assert "Сонет прочитал все 12 разделов" in c.live_line(owner=True) and "нет —" not in c.live_line(owner=True)
+    assert "Сонет прочитал все 13 разделов" in c.live_line(owner=True) and "нет —" not in c.live_line(owner=True)
 
 
 def test_moon_phase_goes_with_the_lunar_day():

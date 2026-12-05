@@ -135,10 +135,13 @@ _OWN_NUMBERS = [
     re.compile(rf"(?:\b{_PREP}\s+)?(?<![\d:.])\d{{1,2}}[:.]\d{{2}}(?![\d])(?:\s*{_DAYPART})?", re.I),   # 13:03, 12.12
     re.compile(rf"(?:\b{_PREP}\s+)?\b{_CARD}\s+(?:(?:ноль|нуля)\s+(?:{'|'.join(_UNITS)})|{_CARD})"
                rf"(?=\s*(?:[,.!?…;:]|$|\s+{_DAYPART}|\s+(?:будет|идёт|идет|начн|начал|уйд|перейд|смен)))", re.I),
-    re.compile(rf"(?:\b{_PREP}\s+)?\b{_CARD}\s*[-–]\s*{_CARD}(?:\s+час\w*)?(?:\s+{_DAYPART})?", re.I),  # трём-четырём
+    re.compile(rf"\b(?:к|ко|около|до|после|в|во|с|со|между)\s+{_CARD}\s*[-–]\s*{_CARD}(?:\s+час\w*)?(?:\s+{_DAYPART})?"
+               rf"(?!\s+(?:дн|недел|месяц|год|раз|шаг))|\b{_CARD}\s*[-–]\s*{_CARD}\s+час\w*", re.I),  # к трём-четырём
     re.compile(r"\b(?:с|со|до|к|около|после)\s+час[ау]\b", re.I),                                      # с часа
     re.compile(rf"(?:\b{_PREP}\s+)?\b(?:{_CARD}|\d{{1,2}})\s+час\w*(?:\s+{_CARD}\s+минут\w*)?(?:\s+{_DAYPART})?", re.I),
-    re.compile(rf"(?:\b{_PREP}\s+)?\b(?:{_CARD}|\d{{1,2}})\s+{_DAYPART}\b", re.I),                         # семи вечера
+    re.compile(rf"(?:\b{_PREP}\s+)?\b(?:{_CARD}|\d{{1,2}})\s+(?:утра|вечера|ночи)\b", re.I),               # семи вечера
+    # «дня» is a time only after a time preposition: «к трём дня»; «два-три дня» are days (05.12)
+    re.compile(rf"\b(?:в|во|к|ко|около|до|после|с|со)\s+(?:{_CARD}|\d{{1,2}})\s+дня\b", re.I),
     re.compile(rf"\b(?:а\s+)?не\s+{_CARD}(?=\s*[,.!?…;]|$)", re.I),                                  # а не одиннадцать
     re.compile(rf"\b(?:в|во)\s+(?:{_CARD}|\d{{1,2}})(?=\s*[,.!?…;]|$)", re.I),                                     # в одиннадцать.
     re.compile(rf"\b(?:до|после|к|ко|около|с|со)\s+(?:{_CARD}|\d{{1,2}}(?![\d.:]))\b(?!\s+(?:раз|шаг|вариант|минут|дн|недел|месяц|год|"
@@ -379,7 +382,17 @@ def _norm(key: str) -> str:
     return k
 
 
-def render(text: str, table: dict[str, str], lead: str = "", used: list | None = None) -> tuple[str, list[str]]:
+# 05.12 (owner: «карта — только фон, ни в коем случае не апеллировать ею открыто»): what a visitor never hears
+_SKY_TALK = re.compile(r"асцендент|\bградус|\bзнак\w*\s+зодиак|лунн\w*\s+(?:день|дня|цикл)|новолун|полнолун|\bпланет|"
+                       r"\bсолнц\w*\s+(?:в|во|стоит|проходит|идёт|идет)\b|\bлун[аеуы]\s+(?:в|во|стоит|идёт|идет|проходит|уходит|"
+                       r"возвращается)\b|меркури|венер\w*|\bмарс\w*|юпитер|сатурн|\bуран\w*|нептун|плутон|хирон|"
+                       r"квадрат\w*\s+(?:к|с)\b|\bтрин\w*|секстил|оппозици|\bаспект|транзит|гороскоп|\bкарт[аеуыо]\w*\s+вход|"
+                       r"\bпо\s+карте\b|\bв\s+карте\b|\bрасклад|\bнебо\b|\bнеба\b|\bдом[ае]?\s+корня|"
+                       r"(?:перв|втор|трет|четв[её]рт|пят|шест|седьм|восьм|девят|десят|одиннадцат|двенадцат)\w*\s+дом", re.I)
+
+
+def render(text: str, table: dict[str, str], lead: str = "", used: list | None = None,
+           no_sky: bool = False) -> tuple[str, list[str]]:
     """The brain's text for the voice: its own numbers cut out, the labels replaced by the machine's values.
     Returns the text and the board's notes about what was cut or dropped. `lead` - the start of the sentence said in
     the piece before (the live avatar voices an answer in pieces: «Асцендент у тебя в Козероге,» | «двенадцатый…»)."""
@@ -410,6 +423,11 @@ def render(text: str, table: dict[str, str], lead: str = "", used: list | None =
             pos = m.end()
         out.append(sentence[pos:] if world else _cut_own(sentence[pos:], notes, astro))
         own = _LABEL.sub(" ", sentence)
+        if no_sky and _SKY_TALK.search(own) and not world:
+            del out[start:]                           # a visitor: nothing of the sky aloud
+            out.append(" " if sentence[:1].isspace() else "")
+            notes.append("фраза про небо — посетителю не сказана")
+            continue
         if _KITCHEN.search(own) and not _CAR.search(own):
             del out[start:]                           # «машина посчитала», «по машине», «метка» - not said
             out.append(" " if sentence[:1].isspace() else "")

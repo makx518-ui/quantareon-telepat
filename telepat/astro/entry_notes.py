@@ -48,7 +48,7 @@ _METHOD_DIR = Path(__file__).resolve().parent / "method"
 # фон суточного; лунный день в той же обойме» - the notes go the way the site's day horoscope reads a chart
 _SECTIONS = ("НАМЕРЕНИЕ — АСЦЕНДЕНТ", "КАРМИЧЕСКАЯ ОСЬ", "ЛУНА — ЭМОЦИОНАЛЬНЫЙ ФОН", "СОЛНЦЕ — ЯДРО ЛИЧНОСТИ",
              "ПЛАНЕТЫ", "ДОМА ПО ЧАСАМ", "РЕЗЮМЕ ДНЯ", "НЕРВ ДНЯ", "РАССКАЗ О ДНЕ", "СЦЕНАРИЙ НЕДЕЛИ И МЕСЯЦА",
-             "ПСИХОЛОГИЧЕСКИЙ ПОРТРЕТ И ПОДХОД", "ЕСЛИ РАЗГОВОР ПОЙДЁТ О")
+             "ПСИХОЛОГИЧЕСКИЙ ПОРТРЕТ И ПОДХОД", "ЕСЛИ РАЗГОВОР ПОЙДЁТ О", "СВОДКА ДЛЯ ЖИВОГО РАЗГОВОРА")
 
 def _letters(heading: str) -> str:
     """A section heading reduced to its letters: «Луна – эмоциональный фон…» == «ЛУНА — ЭМОЦИОНАЛЬНЫЙ ФОН»."""
@@ -189,7 +189,13 @@ class EntryChart:
                 "«СЕЙЧАС»; в интернете её нет. Не выдумывай устройства: ни экранов, ни колёс, ни сбоев, которых нет в "
                 "строке. Карта построена на уже прошедшую секунду входа: дни до входа не считай.")
 
-    def live_line(self, owner: bool = False) -> str:
+    def live_line(self, owner: bool = False, plain: bool = False) -> str:
+        if plain:                                    # 05.12: a visitor's talk - no hour, no Moon, no lunar day, no sections
+            head = "СЕЙЧАС (верь только этой строке; что говорилось в прошлых разговорах — устарело): "
+            if self.state == "ready" and (_section(self.notes, "СВОДКА ДЛЯ ЖИВОГО РАЗГОВОРА")
+                                          or _section(self.notes, "РАССКАЗ О ДНЕ")):
+                return head + "понимание этого человека у тебя есть — оно выше; говори о нём самом."
+            return head + "понимание этого человека ещё складывается — опирайся на то, что слышишь от него."
         hour = self.house_now()
         moon = self.moon_now()
         lunar = self.lunar_line()
@@ -311,10 +317,19 @@ class EntryChart:
                                       events=day_now.events_ahead(self, when))
 
     # ── the knowledge given to the avatar on every turn
-    def prompt_block(self, owner: bool = False, with_period: bool = True) -> str:
+    def prompt_block(self, owner: bool = False, with_period: bool = True, brief_only: bool = False) -> str:
         """24.11 (owner's test: dates of the month in every answer about his nerves) - the week and month section
-        goes to the avatar only when he asks about the future (with_period)."""
+        goes to the avatar only when he asks about the future (with_period). 05.12 (owner: «карта — только фон; психолог
+        берёт глубокий смысл, но открыто ею не апеллирует»): brief_only - a visitor's talk sees only Sonnet's brief in
+        plain words (section 13), nothing of the sky."""
         stage = self._stage_block(owner)
+        if brief_only:
+            brief = _section(self.notes, "СВОДКА ДЛЯ ЖИВОГО РАЗГОВОРА") or _section(self.notes, "РАССКАЗ О ДНЕ")
+            return "\n\n".join([
+                "КАК ПОНИМАТЬ ЭТОГО ЧЕЛОВЕКА — глубокий смысл того, что с ним сейчас (это твоя тайная опора: откуда ты "
+                "это знаешь, о небе, планетах, домах, днях и часах вслух не говори никогда; говори о нём самом, "
+                "простыми словами, как живой психолог):",
+                brief or "(ещё готовится — пока опирайся на то, что слышишь от него)"])
         if not self.notes and not self.srok:
             return stage
         local = self.moment.astimezone(ZoneInfo(self.place.get("tz") or "Europe/Samara"))
@@ -980,6 +995,12 @@ def _day_date(day: dict) -> date | None:
     return date(int(m.group(3)), _MONTH_NAMES.index(m.group(2)) + 1, int(m.group(1)))
 
 
+def _section(notes: str, title: str) -> str:
+    """One section of Sonnet's notes by its title, without the heading."""
+    m = re.search(r"^## [^\n]*" + re.escape(title) + r"[^\n]*\n(.*?)(?=^## |\Z)", notes or "", flags=re.M | re.S)
+    return m.group(1).strip() if m else ""
+
+
 def pick_days(text: str, days: list[dict], today: date, limit: int = 7) -> list[dict]:
     seen, out = set(), []
     by_date = {d: day for day in days if (d := _day_date(day))}
@@ -1019,7 +1040,33 @@ def asked_dates(text: str, today: date) -> list[date]:
             wanted.append(date(year, month, int(m.group(1))))
         except ValueError:
             pass
+    # 05.12 (owner's log 20:56-20:57: «15-ая», «до 5-го, до 6-го. Января.»): a day without its month beside it - the
+    # month he named somewhere in these words, else the nearest such day from today on
+    months = {v for k, v in _MONTHS.items() for mm in re.finditer(r"\b(" + k + r")\w*", t) if mm}
+    named = {int(m.group(1)) for m in _DAY_RU.finditer(t)}
+    bare = [int(m.group(1)) for m in re.finditer(r"(?<![\d:.])\b(\d{1,2})-?(?:го|е|ое|ая|ого|ой|я)\b", t)]
+    bare += [n for w, n in _ORD_DAYS if re.search(r"\b" + w + r"(?:ое|ого|ая|ое|ым|ом)\b", t)]
+    for day in bare:
+        if day in named or not 1 <= day <= 31:
+            continue
+        if len(months) == 1:
+            month = next(iter(months))
+            year = today.year + (1 if month < today.month - 1 else 0)
+        else:
+            month, year = (today.month, today.year) if day >= today.day else (
+                (today.month % 12) + 1, today.year + (1 if today.month == 12 else 0))
+        try:
+            wanted.append(date(year, month, day))
+        except ValueError:
+            pass
     return sorted(set(wanted))
+
+
+_ORD_DAYS = [("двадцать перв", 21), ("двадцать втор", 22), ("двадцать трет", 23), ("двадцать четв[её]рт", 24),
+             ("двадцать пят", 25), ("двадцать шест", 26), ("двадцать седьм", 27), ("двадцать восьм", 28),
+             ("двадцать девят", 29), ("тридцать перв", 31), ("тридцат", 30), ("двадцат", 20), ("девятнадцат", 19),
+             ("восемнадцат", 18), ("семнадцат", 17), ("шестнадцат", 16), ("пятнадцат", 15), ("четырнадцат", 14),
+             ("тринадцат", 13), ("двенадцат", 12), ("одиннадцат", 11), ("десят", 10)]
 
 
 def _with_weekday_title(text: str, day: dict) -> str:
