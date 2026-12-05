@@ -399,7 +399,6 @@ class VoiceSession:
         self._playback_turn_id: int | None = None
         self._turn_counter = 0
         self._resume_task: asyncio.Task | None = None     # 05.12: goes on after 5 s of quiet
-        self._voice_down = False                          # 05.12: the voice failed - he answers in text
         self._force_brain: str | None = None              # 05.12: the watchdog's restart
         self._idle_task: asyncio.Task | None = None        # 05.12: «ты здесь? продолжим?»
         self._watchdog: asyncio.Task | None = None
@@ -2234,7 +2233,70 @@ class VoiceSession:
                         raise chunk
                     yield chunk
 
+            async def make_voice_fresh(phrase: str, out: asyncio.Queue) -> None:
+                """05.12 (owner: «убрать окно вообще»): the phrase asked once more on its own new connection - the
+                kept-open one and the other phrases are not touched."""
+                fresh = httpx.AsyncClient(timeout=45.0)
+                try:
+                    await self._voice_of(phrase, language, out, turn_id, client=fresh)
+                except Exception as exc:
+                    await out.put(exc)
+                finally:
+                    await out.put(None)
+                    with contextlib.suppress(Exception):
+                        await fresh.aclose()
+
+            async def play(phrase: str, out: asyncio.Queue, first_sound: bytes) -> str:
+                """The phrase's voice to the page: «played», «nothing» (broke before any sound) or «stop»."""
+                nonlocal started
+                ph_start = None
+                try:
+                    async for audio in chunks_of(out, first_sound):
+                        if turn_id != self._active_turn_id:
+                            return "stop"
+                        if not audio:
+                            continue
+                        if not started and fixed is None and self.turn_judges:
+                            await self._hold_while_he_speaks(decided, turn_id)
+                            if turn_id != self._active_turn_id:
+                                return "stop"
+                        if not started:
+                            started = True
+                            timings["first_tts_ms"] = round((monotonic() - t0) * 1000)
+                            timings["first_audio_ms"] = round((monotonic() - heard_at) * 1000)
+                            self._audio_playback_active = True
+                            self._playback_turn_id = turn_id
+                            self._playback_until = monotonic()
+                            if spoken_turn["t0"] is None:
+                                spoken_turn["t0"] = self._playback_until
+                            await self.websocket.send_json({
+                                "type": "audio_start", "format": "pcm_s16le", "sample_rate": PCM_SAMPLE_RATE,
+                                "channels": 1, "provider": yandex_tts.name,
+                                "avatar_state": meta.get("avatar_state") or "speaking", "turn_id": turn_id})
+                        # the voice plays in real time: keep our own clock of when it really ends
+                        begin = max(self._playback_until, monotonic())
+                        self._playback_until = begin + len(audio) / (PCM_SAMPLE_RATE * 2)
+                        if ph_start is None:
+                            ph_start = [begin - spoken_turn["t0"], 0.0, phrase]
+                            spoken_turn["phrases"].append(ph_start)
+                            # 07.11 (owner's board): the words of each phrase as he starts saying it, so
+                            # the board shows the whole answer, also the part said before an interruption
+                            await self.websocket.send_json({"type": "say", "text": phrase, "turn_id": turn_id})
+                        ph_start[1] = self._playback_until - spoken_turn["t0"]
+                        step = PCM_SAMPLE_RATE * 2 // 2          # at most ~0.5 s per frame
+                        for i in range(0, len(audio), step):
+                            await self.websocket.send_bytes(audio[i:i + step])
+                            if self._paid_seconds and self._paid_started is None:
+                                await self._start_paid_clock()
+                except Exception as exc:
+                    # 05.12: the voice broke in the middle of a phrase - this phrase is cut, the answer goes on
+                    self._trace(f"voice broke #{turn_id}", type(exc).__name__)
+                    await self._send_quiet({"type": "tool", "text": f"Голос оборвался посреди фразы "
+                                                                    f"({type(exc).__name__}) — ответ идёт дальше"})
+                return "played" if ph_start is not None else "nothing"
+
             try:
+                voice_lost = False          # this answer: a phrase failed even on its second try
                 while True:
                     item = await voices.get()
                     if item is None:
@@ -2242,62 +2304,34 @@ class VoiceSession:
                     phrase, out, t0 = item
                     if turn_id != self._active_turn_id:
                         return
-                    # 05.12 (owner): the voice of THIS phrase did not come (Yandex error, or nothing 15 s after it was
-                    # ordered, when it is its turn) - the phrase goes to the screen; the answer never stops
-                    first_sound = await self._first_sound(out, t0, turn_id)
-                    if first_sound is None:
-                        if not started and fixed is None and self.turn_judges:
-                            await self._hold_while_he_speaks(decided, turn_id)
-                            if turn_id != self._active_turn_id:
-                                return
-                        await self._say_in_text(phrase, turn_id, spoken_turn)
-                        continue
-                    ph_start = None
-                    try:
-                        async for audio in chunks_of(out, first_sound):
-                            if turn_id != self._active_turn_id:
-                                return
-                            if not audio:
-                                continue
-                            if not started and fixed is None and self.turn_judges:
-                                await self._hold_while_he_speaks(decided, turn_id)
-                                if turn_id != self._active_turn_id:
-                                    return
-                            if not started:
-                                started = True
-                                timings["first_tts_ms"] = round((monotonic() - t0) * 1000)
-                                timings["first_audio_ms"] = round((monotonic() - heard_at) * 1000)
-                                self._audio_playback_active = True
-                                self._playback_turn_id = turn_id
-                                self._playback_until = monotonic()
-                                if spoken_turn["t0"] is None:          # 05.12: text phrases may have come first
-                                    spoken_turn["t0"] = self._playback_until
-                                await self.websocket.send_json({
-                                    "type": "audio_start", "format": "pcm_s16le", "sample_rate": PCM_SAMPLE_RATE,
-                                    "channels": 1, "provider": yandex_tts.name,
-                                    "avatar_state": meta.get("avatar_state") or "speaking", "turn_id": turn_id})
-                            # the voice plays in real time: keep our own clock of when it really ends
-                            begin = max(self._playback_until, monotonic())
-                            self._playback_until = begin + len(audio) / (PCM_SAMPLE_RATE * 2)
-                            if ph_start is None:
-                                ph_start = [begin - spoken_turn["t0"], 0.0, phrase]
-                                spoken_turn["phrases"].append(ph_start)
-                                # 07.11 (owner's board): the words of each phrase as he starts saying it, so
-                                # the board shows the whole answer, also the part said before an interruption
-                                await self.websocket.send_json({"type": "say", "text": phrase, "turn_id": turn_id})
-                            ph_start[1] = self._playback_until - spoken_turn["t0"]
-                            step = PCM_SAMPLE_RATE * 2 // 2          # at most ~0.5 s per frame
-                            for i in range(0, len(audio), step):
-                                await self.websocket.send_bytes(audio[i:i + step])
-                                if self._paid_seconds and self._paid_started is None:
-                                    await self._start_paid_clock()
-                    except Exception as exc:
-                        # 05.12: the voice broke in the middle of a phrase - this phrase is cut, the answer goes on
-                        self._trace(f"voice broke #{turn_id}", type(exc).__name__)
-                        await self._send_quiet({"type": "tool", "text": f"Голос оборвался посреди фразы "
-                                                                        f"({type(exc).__name__}) — ответ идёт дальше"})
-                        if ph_start is None:
-                            await self._say_in_text(phrase, turn_id, spoken_turn)
+                    # 05.12 (owner: «убрать нахуй это окно вообще»): no text on the screen, ever. The voice of THIS
+                    # phrase did not come (a Yandex error, or nothing 15 s after it was ordered) - it is asked once
+                    # more on a new connection; again nothing - the phrase is skipped and the answer goes on by voice.
+                    first_sound, why = await self._first_sound(out, t0, turn_id)
+                    tries = 1
+                    while True:
+                        if first_sound is None:
+                            if tries >= 2 or voice_lost:
+                                voice_lost = voice_lost or tries >= 2
+                                self._trace(f"phrase not voiced #{turn_id}", why)
+                                await self._send_quiet({"type": "tool", "text": (
+                                    f"Голос: фраза не озвучена ({why}) — ответ идёт дальше")})
+                                break
+                            await self._send_quiet({"type": "tool", "text": (
+                                f"Голос: {why} — прошу эту фразу ещё раз, по новому соединению")})
+                            out = asyncio.Queue()
+                            makers.append(asyncio.create_task(make_voice_fresh(phrase, out)))
+                            first_sound, why = await self._first_sound(out, monotonic(), turn_id)
+                            tries += 1
+                            if first_sound is not None:
+                                await self._send_quiet({"type": "tool", "text": "Голос: со второго раза пришёл"})
+                            continue
+                        result = await play(phrase, out, first_sound)
+                        if result == "stop":
+                            return
+                        if result == "played" or tries >= 2:
+                            break
+                        first_sound, why = None, "голос оборвался до первого звука"
                 await producer
                 await dispatcher
                 # 08.11: the answer was shortened - the history keeps only what he actually said
@@ -2450,14 +2484,12 @@ class VoiceSession:
             await self._send_quiet({"type": "tool", "text": "Цифры не от машины: " + "; ".join(notes)})
         return said
 
-    async def _first_sound(self, out: asyncio.Queue, ordered_at: float, turn_id: int) -> bytes | None:
-        """05.12 (owner): the first sound of a phrase whose turn it is. None (the phrase goes as text) ONLY when the
-        cause is the voice itself: Yandex answered an error or nothing, or no sound 15 s after the phrase was ordered.
-        While the voice is down a phrase waits only the usual 3 s (measured: Yandex gives a phrase in 1.5-2.5 s);
-        its sound came - the voice is back. Nothing here closes a connection or touches another phrase."""
+    async def _first_sound(self, out: asyncio.Queue, ordered_at: float, turn_id: int) -> tuple[bytes | None, str]:
+        """05.12 (owner): the first sound of a phrase whose turn it is, or (None, why): Yandex answered an error or
+        nothing, or no sound 15 s after the phrase was ordered (the owner's number). Nothing here closes a connection
+        or touches another phrase; nothing is ever shown as text."""
         fail_after = float(os.getenv("TELEPAT_VOICE_FAIL_SECONDS", "15"))
-        back_wait = float(os.getenv("TELEPAT_VOICE_BACK_SECONDS", "3"))
-        deadline = ordered_at + (back_wait if self._voice_down else fail_after)
+        deadline = ordered_at + fail_after
         while True:
             try:
                 item = await asyncio.wait_for(out.get(), timeout=max(0.05, deadline - monotonic()))
@@ -2466,51 +2498,32 @@ class VoiceSession:
             if isinstance(item, (bytes, bytearray)):
                 if not item:
                     continue
-                if self._voice_down:
-                    self._voice_down = False
-                    self._trace(f"voice back #{turn_id}")
-                    await self._send_quiet({"type": "voice_back", "turn_id": turn_id})
-                    await self._send_quiet({"type": "tool", "text": "Голос вернулся — снова говорит"})
-                return bytes(item)
+                return bytes(item), ""
             if item == "timeout":
-                why = f"голос не пришёл за {(back_wait if self._voice_down else fail_after):.0f} с"
+                why = f"голос не пришёл за {fail_after:.0f} с"
             elif isinstance(item, Exception):
-                why = "Яндекс ответил ошибкой (" + type(item).__name__ + ")"
+                detail = str(getattr(getattr(item, "response", None), "status_code", "") or "")
+                why = "Яндекс ответил ошибкой (" + type(item).__name__ + (" " + detail if detail else "") + ")"
             else:
                 why = "Яндекс не дал голоса"
             self._trace(f"voice missing #{turn_id}", why)
-            if not self._voice_down:
-                self._voice_down = True
-                await self._send_quiet({"type": "tool", "text": f"Голос: {why} — отвечает текстом, пока голос не вернётся"})
-            return None
+            return None, why
 
-    async def _say_in_text(self, phrase: str, turn_id: int, spoken_turn: dict) -> None:
-        """05.12 (owner): the voice is down - the phrase is shown under the avatar, at the pace of speech. It counts as
-        said (an interruption keeps where it stopped), and the turn goes on as if spoken."""
-        seconds = max(float(os.getenv("TELEPAT_TEXT_MIN_SECONDS", "3")),       # ~14 letters a second: his pace
-                      len(phrase) / float(os.getenv("TELEPAT_TEXT_LETTERS_PER_SECOND", "14")))
-        begin = max(self._playback_until, monotonic())
-        if spoken_turn.get("t0") is None:
-            spoken_turn["t0"] = begin
-            self._playback_turn_id = turn_id
-        self._playback_until = begin + seconds
-        spoken_turn["phrases"].append([begin - spoken_turn["t0"], self._playback_until - spoken_turn["t0"], phrase])
-        await self.websocket.send_json({"type": "subtitle", "text": phrase, "ms": round(seconds * 1000),
-                                        "turn_id": turn_id})
-        await self.websocket.send_json({"type": "say", "text": phrase, "turn_id": turn_id})
-        await asyncio.sleep(seconds)                         # read to the end before the next phrase
-
-    async def _voice_of(self, phrase: str, language: str, out: asyncio.Queue, turn_id: int) -> None:
-        """The voice of one phrase from Yandex. 23.11 (owner: «верни, как было раньше») - as in the avatar before
-        22.11: one request on the kept-open connection, waited for as long as it takes (no dropping, no asking
-        again)."""
-        if self._http is None:
-            self._http = httpx.AsyncClient(timeout=45.0)
-        if getattr(self, "_cost", None) is not None:
-            self._cost.said(phrase)
-        async for chunk in yandex_tts.stream_lpcm(phrase, language=language, sample_rate_hertz=PCM_SAMPLE_RATE,
-                                                  client=self._http):
-            await out.put(chunk)
+    async def _voice_of(self, phrase: str, language: str, out: asyncio.Queue, turn_id: int,
+                        client: httpx.AsyncClient | None = None) -> None:
+        """The voice of one phrase from Yandex. 23.11 (owner: «верни, как было раньше») - one request on the
+        kept-open connection, waited for as long as it takes. 05.12 (Yandex v3: «Too long text» over 250 letters) -
+        a longer phrase goes in pieces, one after another, into the same voice."""
+        if client is None:
+            if self._http is None:
+                self._http = httpx.AsyncClient(timeout=45.0)
+            client = self._http
+        for piece in _voice_pieces(phrase) or [phrase]:
+            if getattr(self, "_cost", None) is not None:
+                self._cost.said(piece)
+            async for chunk in yandex_tts.stream_lpcm(piece, language=language, sample_rate_hertz=PCM_SAMPLE_RATE,
+                                                      client=client):
+                await out.put(chunk)
 
     async def _send_turn_error(self, stage: str, message: str, turn_id: int) -> None:
         self._audio_playback_active = False
