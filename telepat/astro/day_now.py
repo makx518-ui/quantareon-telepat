@@ -512,9 +512,17 @@ def plain_block(chart, now: datetime | None = None) -> str:
     if cur is None:
         return ""
     nxt = [h for h in line if h["start"] >= cur["end"]][:6]
+    mood = ""
+    try:                                              # 05.12 (owner: «Луна — главный эмоциональный триггер»)
+        till = datetime.fromisoformat(chart.lunar_day_till).astimezone(now.tzinfo) if chart.lunar_day_till else None
+    except ValueError:
+        till = None
+    if till is not None and till > now:
+        mood = (f" Настроение (главное в его чувствах — из понимания его выше) сменится {when_words(till, now)}: "
+                "с этого момента его состояние заметно меняется.")
     return ("КАК ИДЁТ ЕГО ДЕНЬ (для понимания; вслух — только смысл, без часов, дат и неба). Сейчас "
             f"({part_of_day(now)}) на первом месте: {PLAIN[cur['n']]}. Дальше: "
-            + "; ".join(f"{when_words(h['start'], now)} — {PLAIN[h['n']]}" for h in nxt) + ".")
+            + "; ".join(f"{when_words(h['start'], now)} — {PLAIN[h['n']]}" for h in nxt) + "." + mood)
 
 
 def plain_moments(chart, text: str, now: datetime | None = None) -> str:
