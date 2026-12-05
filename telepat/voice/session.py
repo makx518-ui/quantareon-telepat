@@ -1343,8 +1343,26 @@ class VoiceSession:
         self._his_texts.append(text)
         self._dialog.append(("он", text))
         self._voice_cues = voice_cues(text, seconds, self._his_texts)
-        if self.audio_mode == "pcm" and len(self._his_texts) % PSY_EVERY == 0 and (
-                self._psy_task is None or self._psy_task.done()):
+        if self.audio_mode != "pcm":
+            return
+        # 05.12 (owner): «пустой разговор он не комментирует, а серьёзные психологические моменты освещает» - the
+        # background psychologist wakes on feelings, his life, a story about himself, a long reply; «да», «понял» and
+        # questions about the chart are skipped. A safety: four skipped replies with enough said - read anyway.
+        from telepat.psychology.supervisor import worth_reading
+        worth, why = worth_reading(text)
+        self._psy_skipped = getattr(self, "_psy_skipped", [])
+        if not worth:
+            self._psy_skipped.append(text)
+            said = sum(len(x.split()) for x in self._psy_skipped)
+            if len(self._psy_skipped) >= 4 and said >= 25:
+                worth, why = True, f"{len(self._psy_skipped)} реплик без разбора подряд"
+        if not worth:
+            if self.owner:
+                asyncio.create_task(self._send_quiet({"type": "tool", "text": f"Психолог в фоне: пропуск — {why}"}))
+            return
+        self._psy_skipped = []
+        if self._psy_task is None or self._psy_task.done():
+            self._psy_why = why
             self._psy_task = asyncio.create_task(self._psy_read())
 
     async def _psy_read(self) -> None:
@@ -1362,7 +1380,7 @@ class VoiceSession:
             self._trace("psychologist notes", notes)
         if self.owner:                         # 24.11: the board shows how fast the notes come
             await self._send_quiet({"type": "tool", "text": (
-                f"Психолог в фоне пересмотрел разговор за {took:.0f} сек" if notes else
+                f"Психолог в фоне пересмотрел разговор за {took:.0f} сек ({getattr(self, '_psy_why', '')})" if notes else
                 f"Психолог в фоне не ответил ({took:.0f} сек)").replace(".", ",")})
 
     def _remember_interruption(self) -> None:
