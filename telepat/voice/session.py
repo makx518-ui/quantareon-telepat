@@ -1402,7 +1402,10 @@ class VoiceSession:
         from telepat.psychology import supervisor
         portrait = ""
         if self._entry is not None and self._entry.notes:
-            portrait = supervisor.section(self._entry.notes, "ПСИХОЛОГИЧЕСКИЙ ПОРТРЕТ")
+            # 05.12 (self-check): a visitor's talk - the psychologist reads the brief in plain words, not the sky
+            portrait = (supervisor.section(self._entry.notes, "ПСИХОЛОГИЧЕСКИЙ ПОРТРЕТ") if self.persona_owner else
+                        supervisor.section(self._entry.notes, "СВОДКА ДЛЯ ЖИВОГО РАЗГОВОРА")
+                        or supervisor.section(self._entry.notes, "РАССКАЗ О ДНЕ"))
         began = monotonic()
         notes = await supervisor.read(self._dialog[-30:], portrait, self._psy_notes, session_id=self.session_id)
         took = monotonic() - began

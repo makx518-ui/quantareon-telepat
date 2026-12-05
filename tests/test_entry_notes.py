@@ -511,9 +511,14 @@ def test_sonnet_reads_the_new_shelf_by_the_owners_critique():
                  "ЛУННЫЙ ДЕНЬ — символ и смысл ТОЛЬКО из полочки", "ПРОВЕРКА ПЕРЕД ОТДАЧЕЙ",
                  "ВСЁ О ЛУНЕ ЛЕЖИТ В РАЗДЕЛЕ 3 ПОЛОЧКИ", "СОЛНЦЕ И ЛУНА ВМЕСТЕ", "ПО ЗНАКУ", "«ЧТО ТЯНЕТ»"):
         assert rule in notes, rule
+    # 05.12 (owner: «карта — только фон»): the chart's own rules live in the test mode with numbers; a visitor's talk
+    # (and his admin page) - the psychologist with the brief, the future as tendencies, no sky aloud
+    owner = load_prompt("avatar-owner.md")
+    assert "ЭМОЦИОНАЛЬНЫЙ ФОН БЕРИ С ОДНОЙ ПОЛОЧКИ" in owner and "какой сегодня лунный день" in owner
+    assert "Говори о тенденциях и состоянии, а не о событиях" in owner
     avatar = load_prompt("avatar.md")
-    assert "ЭМОЦИОНАЛЬНЫЙ ФОН БЕРИ С ОДНОЙ ПОЛОЧКИ" in avatar and "какой сегодня лунный день" in avatar
-    assert "Говори о тенденциях и состоянии, а не о событиях" in avatar
+    assert "## Карта — тайная опора" in avatar and "тенденции и состояние" in avatar
+    assert not any(w in avatar for w in ("Хирон", "Венер", "[[", "машин", "Влад"))
 
 
 def test_critique_round_two_sonnet_rules_and_the_whole_perspective(monkeypatch):
