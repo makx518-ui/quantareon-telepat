@@ -343,3 +343,27 @@ def test_the_voice_says_only_the_machines_numbers(fast, monkeypatch):
         assert own not in voiced, voiced
     assert "Днём, может возникнуть сомнение, стоит ли этим делиться. Внутри станет яснее." in voiced
     assert any(t.startswith("Цифры не от машины:") for t in ws.tools())
+
+
+def test_vlad_hears_the_machine_first_then_the_brain(fast, monkeypatch):
+    # 05.12 (owner): «мне точные цифры для сверки» - the machine's lines are said first, in the same voice
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).parent))
+    import test_day_now as T
+    from datetime import timedelta
+    c = T.chart()
+
+    def brain(n, context):
+        return [(0.02, "Главное — вечер про тебя самого. ")]
+    s, ws, _ = make(monkeypatch, brain, lambda p: 0.05)
+    s._entry = c
+    monkeypatch.setattr(S.VoiceSession, "_machine_readout",
+                        lambda self, t: __import__("telepat.astro.day_now", fromlist=["x"]).readout(
+                            c, t, c.moment + timedelta(minutes=10)))
+    asyncio.run(answer(s, text="Сделай расклад по домам до конца суток"))
+    voiced = said(ws)
+    assert voiced[0].startswith("По машине: карта на 18:00")
+    assert any(f"с {c.hours[0]['from']} до {c.hours[0]['to']}" in p for p in voiced)
+    assert voiced[-1] == "Главное — вечер про тебя самого."
+    assert any(t.startswith("Цифры говорит машина:") for t in ws.tools())
