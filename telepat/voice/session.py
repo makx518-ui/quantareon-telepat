@@ -41,6 +41,10 @@ WATCH_PHRASE = os.getenv("TELEPAT_WATCH_PHRASE", "Секунду, я здесь,
 RESUME_BACK_PHRASE_EN = os.getenv("TELEPAT_RESUME_BACK_PHRASE_EN", "I'm back. Let's go on.")
 IDLE_FIRST_PHRASE_EN = os.getenv("TELEPAT_IDLE_FIRST_PHRASE_EN", "Are you there? Shall we go on?")
 IDLE_SECOND_PHRASE_EN = os.getenv("TELEPAT_IDLE_SECOND_PHRASE_EN", "I'm here. Whenever you want to go on, just say so.")
+# 05.12 (owner: «больше 10 секунд тишина — критично, он должен переспросить»): the page heard no voice from the
+# face for 10 s after his words - the avatar asks again
+SILENCE_PHRASE = os.getenv("TELEPAT_SILENCE_PHRASE", "Прости, я тебя не расслышал. Повтори, пожалуйста.")
+SILENCE_PHRASE_EN = os.getenv("TELEPAT_SILENCE_PHRASE_EN", "Sorry, I didn't catch that. Could you say it again?")
 WATCH_PHRASE_EN = os.getenv("TELEPAT_WATCH_PHRASE_EN", "One moment, I'm here, answering now.")
 _BRAIN_NAME = {"qwen": "Квин", "sonnet": "Сонет", "gpt": "GPT"}
 RESUME_WORD_EN = os.getenv("TELEPAT_RESUME_WORD_EN", "Let me continue.")   # the English page
@@ -264,6 +268,18 @@ def voice_cues(text: str, seconds: float, history: list[str]) -> str:
 
 
 # 15.11: an empty opener with nothing in it («Слушаю тебя.», «Я слышу тебя.», «Слушаю вас»)
+# 05.12 (owner): short live words while the brain thinks - in turn, not the same twice in a row
+FILLERS = [w.strip() for w in os.getenv(
+    "TELEPAT_FILLERS", "Так, секунду.|Сейчас, дай подумать.|Хм, сейчас скажу.|Секунду.|Дай соберусь с мыслью.").split("|")
+    if w.strip()]
+
+
+def _next_filler(session) -> str:
+    n = getattr(session, "_filler_n", 0)
+    session._filler_n = n + 1
+    return FILLERS[n % len(FILLERS)] if FILLERS else "Секунду."
+
+
 _EMPTY_OPENER = re.compile(r"^\s*(я\s+)?(тебя\s+|вас\s+)?(слушаю|слышу)(\s+(тебя|вас))?\s*[.!…]*\s*$", re.I)
 
 class VoiceIdleTimeout(RuntimeError):
@@ -433,7 +449,7 @@ class VoiceSession:
         # answer was cut after 200 characters (two sentences) and the voice went silent mid-thought. The length is
         # the prompt's business now; this is only a safety net against a runaway monologue.
         self.max_spoken_chars = int(os.getenv("TELEPAT_VOICE_MAX_SPOKEN_CHARS", "3000"))
-        self.short_spoken_chars = int(os.getenv("TELEPAT_VOICE_SHORT_SPOKEN_CHARS", "1800"))
+        self.short_spoken_chars = int(os.getenv("TELEPAT_VOICE_SHORT_SPOKEN_CHARS", "380"))   # 05.12 (owner): short, live
         self._last_question = ""
         self._answer_ended_at = 0.0
         self._playback_until = 0.0     # when his voice really stops (audio is played in real time)
@@ -841,6 +857,8 @@ class VoiceSession:
             idle = getattr(self, "_idle_task", None)
             if idle is None or idle.done():
                 self._idle_task = asyncio.create_task(self._ask_when_quiet())
+        elif kind == "silence_rescue":
+            await self._silence_rescue(bool(message.get("measured")))
         elif kind == "ping":
             await self.websocket.send_json({"type": "pong"})
         elif kind == "playback_end":
@@ -1075,7 +1093,9 @@ class VoiceSession:
             if task is None or task.done():
                 return
             turn = self._spoken_turn
-            if turn is not None and turn.get("turn_id") == turn_id and (turn.get("planned") or turn.get("t0") is not None):
+            # 05.12: the short live word while the brain thinks («Так, секунду.») is not the answer - still watched
+            if turn is not None and turn.get("turn_id") == turn_id and (
+                    turn.get("planned") or (turn.get("t0") is not None and not turn.get("filler"))):
                 return                                    # the answer is there - the voice rules take it from here
             if self._he_speaks_now(monotonic()) or not self._transcripts.empty():
                 started = monotonic()                     # he speaks: his words decide, the wait starts again
@@ -1264,6 +1284,29 @@ class VoiceSession:
         self._response_task = asyncio.create_task(self._respond_streaming(
             "…", turn_language=self._turn_language(), turn_id=self._turn_counter,
             heard_at=monotonic(), proactive=True, day_ready=True))
+
+    async def _silence_rescue(self, measured: bool) -> None:
+        """05.12 (owner's test 20:17: 17 s of silence after his question, «пришлось вытаскивать»): the page heard
+        no voice from the face for 10 s after his words. Whatever is under way stops; a ready phrase asks him again."""
+        if self._closed or not self._opened:
+            return
+        self._trace("silence rescue", "measured" if measured else "by voice start")
+        await self._send_quiet({"type": "tool", "text": "Тишина 10 сек — аватар переспрашивает"
+                                + ("" if measured else " (звук лица не измерить — по началу голоса)")})
+        self._audio_playback_active = False
+        self._playback_turn_id = None
+        self._playback_until = 0.0
+        self._answer_ended_at = monotonic()
+        language = self._turn_language()
+        # the answer he did not hear is not «said» for the brain: next time it does not say «как я уже говорил»
+        question = (self._spoken_turn or {}).get("question") or ""
+        if question.strip(" …"):
+            try:
+                orchestrator.note_interrupted(session_id=self.session_id, user_id=self.user_id, language=language,
+                                              question=question, spoken="", cut_off=True)
+            except Exception:
+                logger.warning("Could not mark the unheard answer")
+        await self._say_fixed(SILENCE_PHRASE if language.lower().startswith("ru") else SILENCE_PHRASE_EN, language)
 
     async def _say_fixed(self, text: str, language: str | None) -> None:
         """A ready phrase (no model): «Я рядом. Продолжай, когда захочешь.»"""
@@ -2279,6 +2322,24 @@ class VoiceSession:
                     makers.append(asyncio.create_task(make_voice(phrase, out)))
                     await voices.put((phrase, out, monotonic()))
 
+            # 05.12 (owner: «чтобы не терял контакта… какой-то филлер, живой разговор»): his words are heard and the
+            # first phrase of the answer is still not written FILLER s later - a short live word first («Так, секунду.»),
+            # the answer follows it. Once per turn, never over him, never in a ready phrase.
+            async def filler() -> None:
+                wait = float(os.getenv("TELEPAT_FILLER_SECONDS", "3.5"))
+                if fixed is not None or proactive or not voice_ok or wait <= 0:
+                    return
+                await asyncio.sleep(max(0.0, wait - (monotonic() - heard_at)))
+                while self._he_speaks_now(monotonic()) and turn_id == self._active_turn_id:
+                    await asyncio.sleep(0.2)
+                if turn_id != self._active_turn_id or self._closed or spoken_turn["planned"]:
+                    return
+                word = spoken_turn["filler"] = _next_filler(self)
+                phrases.put_nowait(word)                 # no await between the check and the put: nothing slips in
+                await self._send_quiet({"type": "tool", "text": f"Мозг думает дольше {wait:.1f} с — аватар "
+                                                                f"говорит «{word}», ответ следом"})
+
+            makers.append(asyncio.create_task(filler()))
             dispatcher = asyncio.create_task(dispatch())
 
             async def chunks_of(out: asyncio.Queue, first_sound: bytes):

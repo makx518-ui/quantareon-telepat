@@ -59,7 +59,8 @@ def fast(monkeypatch):
     for k, v in {"TELEPAT_VOICE_FAIL_SECONDS": "1.0", "TELEPAT_VOICE_SECOND_TRY_SECONDS": "0.5",
                  "TELEPAT_VOICE_TROUBLE_SECONDS": "2.0", "TELEPAT_VOICE_TRIES_AT_ONCE": "10",
                  "TELEPAT_ANSWER_WATCH_SECONDS": "1.0", "TELEPAT_SPOKEN_SLOT_WAIT": "0.5",
-                 "TELEPAT_CONVERSATION_PROVIDER": "mock"}.items():
+                 "TELEPAT_CONVERSATION_PROVIDER": "mock",
+                 "TELEPAT_VOICE_SHORT_SPOKEN_CHARS": "1800"}.items():   # these tests are about the voice, not length
         monkeypatch.setenv(k, v)
     monkeypatch.setattr(S.yandex_tts, "api_key", "x", raising=False)
 
@@ -515,3 +516,77 @@ def test_he_asks_about_astrology_himself_and_gets_a_real_answer(fast, monkeypatc
     assert said.startswith("Луна у тебя в Скорпионе")                  # asked - answered
     meta = s._entry_meta("Мне тяжело, всё валится из рук.")
     assert "АСТРОЛОГИЯ" not in meta.get("astro_days", "") and not s._sky_ok   # not asked - the chart stays behind
+
+
+# ── 05.12 (owner's test 20:17: 17 s of silence after his question): «больше 10 секунд — он должен переспросить»
+def test_ten_seconds_of_silence_the_avatar_asks_again_and_it_is_heard(fast, monkeypatch):
+    def brain(n, context):
+        return [(0.05, "Ответ, который лицо не произнесло. "), (5.0, "Поздний хвост.")]
+    s, ws, _ = make(monkeypatch, brain, lambda p: 0.1)
+    s._opened = True
+    marked = []
+    monkeypatch.setattr(type(S.orchestrator), "note_interrupted", lambda self, **kw: marked.append(kw))
+
+    async def run():
+        s._turn_counter = s._active_turn_id = 1
+        s._response_task = asyncio.create_task(s._respond_streaming("вопрос", turn_language="ru", turn_id=1,
+                                                                    heard_at=time.monotonic()))
+        while not ws.of("audio_start"):
+            await asyncio.sleep(0.02)
+        await s._handle_control('{"type": "silence_rescue", "measured": true}')
+        for _ in range(100):
+            if any(m.get("text") == S.SILENCE_PHRASE for m in ws.of("say")):
+                break
+            await asyncio.sleep(0.05)
+        await asyncio.gather(s._response_task, return_exceptions=True)
+    asyncio.run(run())
+    assert S.SILENCE_PHRASE in said(ws)
+    assert "Поздний хвост." not in said(ws)                  # the lost answer is stopped, not mixed in
+    assert any("Тишина 10 сек" in (m.get("text") or "") for m in ws.of("tool"))
+    rescue = [m for m in ws.of("audio_start") if m.get("turn_id") == s._active_turn_id]
+    assert rescue and s._active_turn_id != 1
+    assert marked and marked[0]["question"] == "вопрос" and marked[0]["spoken"] == ""   # the brain knows he did not hear it
+
+
+def test_no_rescue_before_the_talk_opened(fast, monkeypatch):
+    s, ws, _ = make(monkeypatch, long_answer, lambda p: 0.1)
+    asyncio.run(s._handle_control('{"type": "silence_rescue"}'))
+    assert not ws.of("say")
+
+
+# ── 05.12 (owner: «не терял контакта… какой-то филлер»): the brain thinks long - a short live word first
+def test_a_slow_brain_gets_a_short_live_word_first_then_the_answer(fast, monkeypatch):
+    monkeypatch.setenv("TELEPAT_FILLER_SECONDS", "0.3")
+    s, ws, _ = make(monkeypatch, lambda n, c: [(0.8, "Вот мой ответ.")], lambda p: 0.05)
+    asyncio.run(answer(s))
+    words = said(ws)
+    assert words[0] in S.FILLERS and words[-1] == "Вот мой ответ."
+    assert len([w for w in words if w in S.FILLERS]) == 1
+
+
+def test_a_quick_brain_gets_no_filler(fast, monkeypatch):
+    monkeypatch.setenv("TELEPAT_FILLER_SECONDS", "0.5")
+    s, ws, _ = make(monkeypatch, lambda n, c: [(0.05, "Быстрый ответ.")], lambda p: 0.05)
+    asyncio.run(answer(s))
+    assert said(ws) == ["Быстрый ответ."]
+
+
+def test_the_fillers_take_turns():
+    o = SimpleNamespace()
+    assert S._next_filler(o) != S._next_filler(o)
+
+
+def test_an_ordinary_answer_stays_short_it_ends_on_the_sentence_past_380(fast, monkeypatch):
+    monkeypatch.delenv("TELEPAT_VOICE_SHORT_SPOKEN_CHARS")
+    s, ws, _ = make(monkeypatch, long_answer, lambda p: 0.05)
+    asyncio.run(answer(s))
+    total = " ".join(said(ws))
+    assert said(ws) and len(total) < len(" ".join(PHRASES)) and len(total) - len(said(ws)[-1]) < 380
+
+
+def test_the_live_word_does_not_fool_the_watchdog(fast, monkeypatch):
+    monkeypatch.setenv("TELEPAT_FILLER_SECONDS", "0.3")
+    s, ws, calls = make(monkeypatch, lambda n, c: "hang" if n == 1 else [(0.05, "Ответ со второго мозга.")],
+                        lambda p: 0.05)
+    asyncio.run(answer(s, watch=True, timeout=6.0))
+    assert "Ответ со второго мозга." in said(ws)
