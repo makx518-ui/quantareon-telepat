@@ -426,6 +426,7 @@ class VoiceSession:
         self._thought_from = 0.0       # when this thought of his began (his first speech of it)
         self._voice_cues = ""
         self._psy_notes = ""
+        self._cost = None                      # 05.12 (owner): the talk's cost on his board (talk_cost.TalkCost)
         self._psy_task: asyncio.Task | None = None
         self._holding = False          # 24.11: the chart's first sections are not written yet - his words wait
         self._day_waiting = False      # 29.11: he asked about his day before the chart was read - told when ready
@@ -791,6 +792,10 @@ class VoiceSession:
                 self._weather_task = asyncio.create_task(know_weather())
             # 24.11: the wait for the chart runs aside - the browser's messages (his microphone) keep flowing
             self._opening_task = asyncio.create_task(self._open_after_chart(text))
+            if self.owner and getattr(self, "_cost", None) is None:     # 05.12: the cost of the talk on his board
+                from telepat.observability.talk_cost import TalkCost
+                self._cost = TalkCost(self.session_id or "")
+                asyncio.create_task(self._cost.begin())
             idle = getattr(self, "_idle_task", None)
             if idle is None or idle.done():
                 self._idle_task = asyncio.create_task(self._ask_when_quiet())
@@ -2283,6 +2288,8 @@ class VoiceSession:
                     orchestrator.note_checked_reply(session_id=self.session_id, user_id=self.user_id,
                                                     language=language, written=meta["reply"], checked=said)
                     meta["reply"] = said
+            if self.owner and getattr(self, "_cost", None) is not None:
+                asyncio.create_task(self._tell_cost())
             await self.websocket.send_json({
                 # 12.11: the board shows the answer without the cut clichés (what the voice really says)
                 "type": "reply", "text": (meta.get("reply") if fixed is not None else
@@ -2311,6 +2318,18 @@ class VoiceSession:
         except Exception as exc:
             logger.warning("Spoken response failed: %s", type(exc).__name__)
             await self._send_turn_error("response", type(exc).__name__, turn_id)
+
+    async def _tell_cost(self) -> None:
+        """05.12 (owner): after each answer - what the talk has cost so far and what 10 minutes would cost."""
+        try:
+            await asyncio.sleep(1.5)                      # OpenRouter counts the answer's dollars a moment later
+            self._cost.session_id = self.session_id or self._cost.session_id
+            await self._cost.refresh()
+            if self._entry is not None and getattr(self._entry, "cost", None):
+                self._cost.chart_usd = float(self._entry.cost or 0)
+            await self._send_quiet({"type": "tool", "text": self._cost.line()})
+        except Exception as exc:
+            logger.warning("Talk cost failed: %s", type(exc).__name__)
 
     def _machine_readout(self, transcript: str) -> list[str]:
         """05.12 (owner): «мне точные цифры для сверки» - Влад asked about the hours, the houses, the ascendant, the
@@ -2420,6 +2439,8 @@ class VoiceSession:
         again)."""
         if self._http is None:
             self._http = httpx.AsyncClient(timeout=45.0)
+        if getattr(self, "_cost", None) is not None:
+            self._cost.said(phrase)
         async for chunk in yandex_tts.stream_lpcm(phrase, language=language, sample_rate_hertz=PCM_SAMPLE_RATE,
                                                   client=self._http):
             await out.put(chunk)
