@@ -524,6 +524,8 @@ def test_ten_seconds_of_silence_the_avatar_asks_again_and_it_is_heard(fast, monk
         return [(0.05, "Ответ, который лицо не произнесло. "), (5.0, "Поздний хвост.")]
     s, ws, _ = make(monkeypatch, brain, lambda p: 0.1)
     s._opened = True
+    marked = []
+    monkeypatch.setattr(type(S.orchestrator), "note_interrupted", lambda self, **kw: marked.append(kw))
 
     async def run():
         s._turn_counter = s._active_turn_id = 1
@@ -543,6 +545,7 @@ def test_ten_seconds_of_silence_the_avatar_asks_again_and_it_is_heard(fast, monk
     assert any("Тишина 10 сек" in (m.get("text") or "") for m in ws.of("tool"))
     rescue = [m for m in ws.of("audio_start") if m.get("turn_id") == s._active_turn_id]
     assert rescue and s._active_turn_id != 1
+    assert marked and marked[0]["question"] == "вопрос" and marked[0]["spoken"] == ""   # the brain knows he did not hear it
 
 
 def test_no_rescue_before_the_talk_opened(fast, monkeypatch):

@@ -1298,6 +1298,14 @@ class VoiceSession:
         self._playback_until = 0.0
         self._answer_ended_at = monotonic()
         language = self._turn_language()
+        # the answer he did not hear is not «said» for the brain: next time it does not say «как я уже говорил»
+        question = (self._spoken_turn or {}).get("question") or ""
+        if question.strip(" …"):
+            try:
+                orchestrator.note_interrupted(session_id=self.session_id, user_id=self.user_id, language=language,
+                                              question=question, spoken="", cut_off=True)
+            except Exception:
+                logger.warning("Could not mark the unheard answer")
         await self._say_fixed(SILENCE_PHRASE if language.lower().startswith("ru") else SILENCE_PHRASE_EN, language)
 
     async def _say_fixed(self, text: str, language: str | None) -> None:
