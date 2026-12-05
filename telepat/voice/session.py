@@ -33,6 +33,11 @@ from .yandex_tts import yandex_tts
 
 PCM_SAMPLE_RATE = 24000
 RESUME_WORD = os.getenv("TELEPAT_RESUME_WORD", "Продолжаю.")   # 05.12 (owner): said before the rest
+RESUME_BACK_PHRASE = os.getenv("TELEPAT_RESUME_BACK_PHRASE", "Я снова на связи. Продолжаем.")   # 05.12: the line came back
+IDLE_FIRST_PHRASE = os.getenv("TELEPAT_IDLE_FIRST_PHRASE", "Ты здесь? Продолжим?")   # 05.12: 30 s of quiet
+IDLE_SECOND_PHRASE = os.getenv("TELEPAT_IDLE_SECOND_PHRASE", "Я здесь. Когда захочешь продолжить — просто скажи.")
+WATCH_PHRASE = os.getenv("TELEPAT_WATCH_PHRASE", "Секунду, я здесь, сейчас отвечу.")   # 05.12: the watchdog's second time
+_BRAIN_NAME = {"qwen": "Квин", "sonnet": "Сонет", "gpt": "GPT"}
 # 22.11 (owner's log): Sonnet's first phrase was ready in 1.2 s, but Yandex gave no voice for 24 s (the kept-open
 # connection hung) - the avatar stood silent. The first piece of voice is waited this long, then asked again
 # on a fresh connection.
@@ -362,6 +367,9 @@ class VoiceSession:
         self._turn_counter = 0
         self._resume_task: asyncio.Task | None = None     # 05.12: goes on after 5 s of quiet
         self._voice_down = False                          # 05.12: the voice failed - he answers in text
+        self._force_brain: str | None = None              # 05.12: the watchdog's restart
+        self._idle_task: asyncio.Task | None = None        # 05.12: «ты здесь? продолжим?»
+        self._watchdog: asyncio.Task | None = None
         self._active_turn_id: int | None = None
         self._connection_id = uuid4().hex
         self._closed = False
@@ -577,7 +585,7 @@ class VoiceSession:
         tasks = [
             task
             for task in (self._response_task, self._processor_task, self._opening_task, self._psy_task,
-                         self._resume_task)
+                         self._resume_task, self._watchdog, self._idle_task)
             if task is not None and task is not current
         ]
 
@@ -744,6 +752,12 @@ class VoiceSession:
                 text = openers.pick(owner=self.owner, user_id=self.user_id,
                                     minutes=self.talk_minutes if self.talk_until is not None else None,
                                     name=self.talk_name)
+            # 05.12 (owner): the line dropped and the page connected again by itself - the same talk goes on: no
+            # greeting, one short phrase, and the chart of this talk is kept whatever its age
+            resumed = bool(message.get("resume"))
+            if resumed:
+                text = RESUME_BACK_PHRASE
+                self._trace("resumed after a dropped line")
             try:
                 orchestrator.note_opener(session_id=self.session_id, user_id=self.user_id,
                                          language=self.language, text=text)
@@ -758,7 +772,7 @@ class VoiceSession:
             if self.owner:
                 from telepat.astro import entry_notes as _en
                 test = await _en.owner_test_chart()
-                if test is not None and (datetime.now(timezone.utc) - test.moment).total_seconds() > 15 * 60:
+                if test is not None and not resumed and (datetime.now(timezone.utc) - test.moment).total_seconds() > 15 * 60:
                     test = None                          # an earlier press: this talk gets its own chart
                 if test is None and _en.enabled():
                     test = await _en.owner_test_start({k: OWNER_HOME[k] for k in ("city", "lat", "lon", "tz")})
@@ -772,6 +786,9 @@ class VoiceSession:
                 self._weather_task = asyncio.create_task(know_weather())
             # 24.11: the wait for the chart runs aside - the browser's messages (his microphone) keep flowing
             self._opening_task = asyncio.create_task(self._open_after_chart(text))
+            idle = getattr(self, "_idle_task", None)
+            if idle is None or idle.done():
+                self._idle_task = asyncio.create_task(self._ask_when_quiet())
         elif kind == "ping":
             await self.websocket.send_json({"type": "pong"})
         elif kind == "playback_end":
@@ -983,6 +1000,106 @@ class VoiceSession:
             await self._tell_found_when_quiet()
 
         asyncio.create_task(job())
+
+    def _start_watchdog(self, transcript: str, turn_language: str | None, turn_id: int, glued: bool,
+                        cut: dict | None, attempt: int = 1) -> None:
+        if self._watchdog is not None and not self._watchdog.done():
+            self._watchdog.cancel()
+        self._watchdog = asyncio.create_task(self._watch_answer(transcript, turn_language, turn_id, glued, cut, attempt))
+
+    async def _watch_answer(self, transcript: str, turn_language: str | None, turn_id: int, glued: bool,
+                            cut: dict | None, attempt: int) -> None:
+        """05.12 (owner): «он никогда не должен молчать, и я не должен ждать». He finished, and not one phrase of the
+        answer is there WATCH seconds later (he is not speaking now) - whatever the reason (the queue, the brain, the
+        network), the answer is started again with another brain; the second time the avatar says it is here and the
+        answer comes. Not when the answer's text is there and waits for its voice - that is the voice rules' case."""
+        wait = float(os.getenv("TELEPAT_ANSWER_WATCH_SECONDS", "7"))
+        started = monotonic()
+        while not self._closed:
+            await asyncio.sleep(0.25)
+            if self._active_turn_id != turn_id:
+                return                                    # a new turn of his - not ours to watch any more
+            task = self._response_task
+            if task is None or task.done():
+                return
+            turn = self._spoken_turn
+            if turn is not None and turn.get("turn_id") == turn_id and (turn.get("planned") or turn.get("t0") is not None):
+                return                                    # the answer is there - the voice rules take it from here
+            if self._he_speaks_now(monotonic()) or not self._transcripts.empty():
+                started = monotonic()                     # he speaks: his words decide, the wait starts again
+                continue
+            if monotonic() - started < wait:
+                continue
+            nxt = {"qwen": "sonnet", "gpt": "sonnet", "sonnet": "qwen"}.get(self._brain.last_brain, "sonnet")
+            self._trace(f"watchdog #{turn_id}: no phrase in {wait:.0f}s (try {attempt})", transcript)
+            self._cancel_why = f"сторож: {wait:.0f} с ни одной фразы"
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            if self._active_turn_id != turn_id or self._closed:
+                return
+            self._turn_counter += 1
+            new_id = self._active_turn_id = self._turn_counter
+            self._decided_at = monotonic()
+            if attempt == 1:
+                await self._send_quiet({"type": "tool", "text": f"Сторож: ответа нет {wait:.0f} с — перезапускаю "
+                                                                f"через {_BRAIN_NAME.get(nxt, nxt)}"})
+                self._force_brain = nxt
+                self._response_task = asyncio.create_task(self._respond_streaming(
+                    transcript, turn_language=turn_language, turn_id=new_id, heard_at=monotonic(), glued=glued,
+                    interrupted=cut))
+                self._start_watchdog(transcript, turn_language, new_id, glued, cut, attempt=2)
+            else:
+                # the second restart is silent too: the avatar says it is here, and tries once more
+                await self._send_quiet({"type": "tool", "text": f"Сторож: и со второго раза ответа нет — аватар "
+                                                                "говорит, что отвечает, и пробует ещё раз"})
+                self._response_task = asyncio.create_task(self._respond_streaming(
+                    "", turn_language=turn_language, turn_id=new_id, heard_at=monotonic(), fixed=WATCH_PHRASE))
+                await asyncio.gather(self._response_task, return_exceptions=True)
+                if self._active_turn_id == new_id and not self._closed:
+                    self._turn_counter += 1
+                    last_id = self._active_turn_id = self._turn_counter
+                    self._response_task = asyncio.create_task(self._respond_streaming(
+                        transcript, turn_language=turn_language, turn_id=last_id, heard_at=monotonic(), glued=glued,
+                        interrupted=cut))
+            return
+
+    async def _ask_when_quiet(self) -> None:
+        """05.12 (owner): «если я молчу 30 секунд, он сам должен спросить: продолжим? Через 60 — ещё». After the avatar
+        has finished and both are silent IDLE_FIRST s - «Ты здесь? Продолжим?»; still silent IDLE_SECOND s more - once
+        more, then he waits quietly. His voice starts it all again. Never while an answer, a cut answer's rest or his
+        words are on the way."""
+        first = float(os.getenv("TELEPAT_IDLE_FIRST_SECONDS", "30"))
+        second = float(os.getenv("TELEPAT_IDLE_SECOND_SECONDS", "60"))
+        asked, asked_at = 0, 0.0
+        while not self._closed:
+            await asyncio.sleep(0.5)
+            if self._playback_until <= 0:
+                continue                                  # he has not spoken yet (the greeting is still coming)
+            now = monotonic()
+            busy = ((self._response_task is not None and not self._response_task.done())
+                    or self._pending_interrupt is not None or self._he_speaks_now(now)
+                    or not self._transcripts.empty() or now < self._playback_until)
+            last = max(self._playback_until, self._last_interim_at, self._voice_end_at, self._speech_start_at)
+            if busy or (asked and last > asked_at):
+                if not busy and asked and last > asked_at:
+                    asked = 0                             # he spoke again - the counting starts anew
+                continue
+            quiet = now - max(last, asked_at)
+            if asked == 0 and quiet >= first:
+                phrase, why = IDLE_FIRST_PHRASE, f"тишина {first:.0f} с"
+            elif asked == 1 and quiet >= second:
+                phrase, why = IDLE_SECOND_PHRASE, f"ещё {second:.0f} с тишины"
+            else:
+                continue
+            asked += 1
+            self._turn_counter += 1
+            self._active_turn_id = self._turn_counter
+            self._trace(f"answer #{self._turn_counter} ({why}: asks)", phrase)
+            await self._send_quiet({"type": "tool", "text": f"Ты молчишь ({why}) — спрашивает сам"})
+            self._response_task = asyncio.create_task(self._respond_streaming(
+                "", turn_language=self._turn_language(), turn_id=self._turn_counter, heard_at=now, fixed=phrase))
+            await asyncio.gather(self._response_task, return_exceptions=True)
+            asked_at = max(monotonic(), self._playback_until)
 
     async def _resume_when_quiet(self, cut: dict) -> None:
         """05.12 (owner): the avatar was stopped (a stop word, a stray word, a noise) and then both are silent
@@ -1722,6 +1839,7 @@ class VoiceSession:
             self._response_task = asyncio.create_task(
                 self._respond_streaming(transcript, turn_language=turn_language,
                                         turn_id=turn_id, heard_at=heard_at, glued=glued, interrupted=cut))
+            self._start_watchdog(transcript, turn_language, turn_id, glued, cut)
 
     async def _respond_streaming(self, transcript: str, *, turn_language: str | None,
                                  turn_id: int, heard_at: float, glued: bool = False,
@@ -1756,6 +1874,9 @@ class VoiceSession:
 
         if fixed is None:
             route = await self._brain.decide(transcript, **self._depth_context())
+            forced, self._force_brain = self._force_brain, None
+            if forced:                                     # 05.12: the watchdog's second try - another brain
+                route.brain, route.reason = forced, "сторож: перезапуск другим мозгом"
             if not proactive:
                 self._prev_user_text = transcript
             if route.reason:
@@ -1793,6 +1914,7 @@ class VoiceSession:
                     await phrases.put(None)
                     return
                 buf = ""
+                stream = None
                 spoken_total = 0
                 first = True
                 closed = False         # the limit is reached and the sentence is finished
@@ -1857,6 +1979,9 @@ class VoiceSession:
                 # 22.11 (owner's launch log): the board's watchdog names the stage an answer is stuck on
                 await self._send_quiet({"type": "stage", "turn_id": turn_id, "stage": "think",
                                         "brain": route.brain if route else ""})
+                # 05.12 (owner): where an answer waits is written on the board - the brain race and the queue
+                meta["on_event"] = lambda text, _t=turn_id: (asyncio.get_event_loop().create_task(
+                    self._send_quiet({"type": "tool", "text": text})) if _t == self._active_turn_id else None)
                 stream = orchestrator.stream_chat(
                     ChatRequest(message=transcript, user_id=self.user_id, session_id=self.session_id,
                                 language=language, request_id=f"voice-{self._connection_id}-{turn_id}",
@@ -1937,6 +2062,9 @@ class VoiceSession:
                         spoken_turn["planned"].append(tail)
                         await phrases.put(tail)
                 finally:
+                    if stream is not None:                 # 05.12: interrupted - the session is free at once
+                        with contextlib.suppress(BaseException):
+                            await stream.aclose()
                     await phrases.put(None)
 
             producer = asyncio.create_task(produce())
@@ -1977,7 +2105,8 @@ class VoiceSession:
 
             dispatcher = asyncio.create_task(dispatch())
 
-            async def chunks_of(out: asyncio.Queue):
+            async def chunks_of(out: asyncio.Queue, first_sound: bytes):
+                yield first_sound
                 while True:
                     chunk = await out.get()
                     if chunk is None:
@@ -1992,48 +2121,64 @@ class VoiceSession:
                     if item is None:
                         break
                     phrase, out, t0 = item
-                    ph_start = None
-                    async for audio in chunks_of(out):
-                        if turn_id != self._active_turn_id:
-                            return
-                        if isinstance(audio, dict):
-                            # 05.12 (owner): «Извините, неполадки со звуком. Квантареон отвечает текстом» - the
-                            # phrase goes to the screen at the pace of speech; he is listened to as always
-                            await self._say_in_text(audio["text"], turn_id, spoken_turn)
-                            continue
-                        if not audio:
-                            continue
+                    if turn_id != self._active_turn_id:
+                        return
+                    # 05.12 (owner): the voice of THIS phrase did not come (Yandex error, or nothing 15 s after it was
+                    # ordered, when it is its turn) - the phrase goes to the screen; the answer never stops
+                    first_sound = await self._first_sound(out, t0, turn_id)
+                    if first_sound is None:
                         if not started and fixed is None and self.turn_judges:
                             await self._hold_while_he_speaks(decided, turn_id)
                             if turn_id != self._active_turn_id:
                                 return
-                        if not started:
-                            started = True
-                            timings["first_tts_ms"] = round((monotonic() - t0) * 1000)
-                            timings["first_audio_ms"] = round((monotonic() - heard_at) * 1000)
-                            self._audio_playback_active = True
-                            self._playback_turn_id = turn_id
-                            self._playback_until = monotonic()
-                            spoken_turn["t0"] = self._playback_until
-                            await self.websocket.send_json({
-                                "type": "audio_start", "format": "pcm_s16le", "sample_rate": PCM_SAMPLE_RATE,
-                                "channels": 1, "provider": yandex_tts.name,
-                                "avatar_state": meta.get("avatar_state") or "speaking", "turn_id": turn_id})
-                        # the voice plays in real time: keep our own clock of when it really ends
-                        begin = max(self._playback_until, monotonic())
-                        self._playback_until = begin + len(audio) / (PCM_SAMPLE_RATE * 2)
+                        await self._say_in_text(phrase, turn_id, spoken_turn)
+                        continue
+                    ph_start = None
+                    try:
+                        async for audio in chunks_of(out, first_sound):
+                            if turn_id != self._active_turn_id:
+                                return
+                            if not audio:
+                                continue
+                            if not started and fixed is None and self.turn_judges:
+                                await self._hold_while_he_speaks(decided, turn_id)
+                                if turn_id != self._active_turn_id:
+                                    return
+                            if not started:
+                                started = True
+                                timings["first_tts_ms"] = round((monotonic() - t0) * 1000)
+                                timings["first_audio_ms"] = round((monotonic() - heard_at) * 1000)
+                                self._audio_playback_active = True
+                                self._playback_turn_id = turn_id
+                                self._playback_until = monotonic()
+                                if spoken_turn["t0"] is None:          # 05.12: text phrases may have come first
+                                    spoken_turn["t0"] = self._playback_until
+                                await self.websocket.send_json({
+                                    "type": "audio_start", "format": "pcm_s16le", "sample_rate": PCM_SAMPLE_RATE,
+                                    "channels": 1, "provider": yandex_tts.name,
+                                    "avatar_state": meta.get("avatar_state") or "speaking", "turn_id": turn_id})
+                            # the voice plays in real time: keep our own clock of when it really ends
+                            begin = max(self._playback_until, monotonic())
+                            self._playback_until = begin + len(audio) / (PCM_SAMPLE_RATE * 2)
+                            if ph_start is None:
+                                ph_start = [begin - spoken_turn["t0"], 0.0, phrase]
+                                spoken_turn["phrases"].append(ph_start)
+                                # 07.11 (owner's board): the words of each phrase as he starts saying it, so
+                                # the board shows the whole answer, also the part said before an interruption
+                                await self.websocket.send_json({"type": "say", "text": phrase, "turn_id": turn_id})
+                            ph_start[1] = self._playback_until - spoken_turn["t0"]
+                            step = PCM_SAMPLE_RATE * 2 // 2          # at most ~0.5 s per frame
+                            for i in range(0, len(audio), step):
+                                await self.websocket.send_bytes(audio[i:i + step])
+                                if self._paid_seconds and self._paid_started is None:
+                                    await self._start_paid_clock()
+                    except Exception as exc:
+                        # 05.12: the voice broke in the middle of a phrase - this phrase is cut, the answer goes on
+                        self._trace(f"voice broke #{turn_id}", type(exc).__name__)
+                        await self._send_quiet({"type": "tool", "text": f"Голос оборвался посреди фразы "
+                                                                        f"({type(exc).__name__}) — ответ идёт дальше"})
                         if ph_start is None:
-                            ph_start = [begin - spoken_turn["t0"], 0.0, phrase]
-                            spoken_turn["phrases"].append(ph_start)
-                            # 07.11 (owner's board): the words of each phrase as he starts saying it, so
-                            # the board shows the whole answer, also the part said before an interruption
-                            await self.websocket.send_json({"type": "say", "text": phrase, "turn_id": turn_id})
-                        ph_start[1] = self._playback_until - spoken_turn["t0"]
-                        step = PCM_SAMPLE_RATE * 2 // 2          # at most ~0.5 s per frame
-                        for i in range(0, len(audio), step):
-                            await self.websocket.send_bytes(audio[i:i + step])
-                            if self._paid_seconds and self._paid_started is None:
-                                await self._start_paid_clock()
+                            await self._say_in_text(phrase, turn_id, spoken_turn)
                 await producer
                 await dispatcher
                 # 08.11: the answer was shortened - the history keeps only what he actually said
@@ -2100,61 +2245,45 @@ class VoiceSession:
             logger.warning("Spoken response failed: %s", type(exc).__name__)
             await self._send_turn_error("response", type(exc).__name__, turn_id)
 
-    async def _voice_with_retry(self, phrase: str, language: str, out: asyncio.Queue, turn_id: int) -> bool:
-        """05.12 (owner): the voice of a phrase; nothing in VOICE_WAIT s - asked again on a fresh connection; nothing
-        again - False (the phrase goes to the screen). While the voice is down, one short try per phrase."""
-        wait = float(os.getenv("TELEPAT_VOICE_WAIT_SECONDS", "5"))
-        tries = [min(wait, 3.0)] if self._voice_down else [wait, wait]
-        for n, limit in enumerate(tries):
-            got: asyncio.Queue = asyncio.Queue()
-            done = object()
-
-            async def fetch() -> None:
-                try:
-                    await self._voice_of(phrase, language, got, turn_id)
-                except Exception as exc:
-                    await got.put(exc)
-                finally:
-                    await got.put(done)
-            task = asyncio.create_task(fetch())
+    async def _first_sound(self, out: asyncio.Queue, ordered_at: float, turn_id: int) -> bytes | None:
+        """05.12 (owner): the first sound of a phrase whose turn it is. None (the phrase goes as text) ONLY when the
+        cause is the voice itself: Yandex answered an error or nothing, or no sound 15 s after the phrase was ordered.
+        While the voice is down a phrase waits only the usual 3 s (measured: Yandex gives a phrase in 1.5-2.5 s);
+        its sound came - the voice is back. Nothing here closes a connection or touches another phrase."""
+        fail_after = float(os.getenv("TELEPAT_VOICE_FAIL_SECONDS", "15"))
+        back_wait = float(os.getenv("TELEPAT_VOICE_BACK_SECONDS", "3"))
+        deadline = ordered_at + (back_wait if self._voice_down else fail_after)
+        while True:
             try:
-                first = await asyncio.wait_for(got.get(), timeout=limit)
+                item = await asyncio.wait_for(out.get(), timeout=max(0.05, deadline - monotonic()))
             except asyncio.TimeoutError:
-                first = None
-            if first is None or first is done or isinstance(first, Exception):
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
-                why = "не пришёл за " + f"{limit:.0f}" + " сек" if first is None else \
-                    ("пустой" if first is done else type(first).__name__)
-                self._trace(f"voice try {n + 1} failed", why)
-                if n == 0 and len(tries) > 1:
-                    await self._send_quiet({"type": "tool", "text": f"Голос не пришёл ({why}) — прошу ещё раз"})
-                if self._http is not None:               # a hung kept-open connection: the next try is fresh
-                    with contextlib.suppress(Exception):
-                        await self._http.aclose()
-                    self._http = None
-                continue
-            if self._voice_down:
-                self._voice_down = False
-                await self._send_quiet({"type": "voice_back", "turn_id": turn_id})
-            await out.put(first)
-            while True:
-                item = await got.get()
-                if item is done:
-                    break
-                if isinstance(item, Exception):
-                    raise item
-                await out.put(item)
-            return True
-        if not self._voice_down:
-            self._voice_down = True
-            await self._send_quiet({"type": "tool", "text": "Голос не пришёл и со второго раза — отвечает текстом"})
-        return False
+                item = "timeout"
+            if isinstance(item, (bytes, bytearray)):
+                if not item:
+                    continue
+                if self._voice_down:
+                    self._voice_down = False
+                    self._trace(f"voice back #{turn_id}")
+                    await self._send_quiet({"type": "voice_back", "turn_id": turn_id})
+                    await self._send_quiet({"type": "tool", "text": "Голос вернулся — снова говорит"})
+                return bytes(item)
+            if item == "timeout":
+                why = f"голос не пришёл за {(back_wait if self._voice_down else fail_after):.0f} с"
+            elif isinstance(item, Exception):
+                why = "Яндекс ответил ошибкой (" + type(item).__name__ + ")"
+            else:
+                why = "Яндекс не дал голоса"
+            self._trace(f"voice missing #{turn_id}", why)
+            if not self._voice_down:
+                self._voice_down = True
+                await self._send_quiet({"type": "tool", "text": f"Голос: {why} — отвечает текстом, пока голос не вернётся"})
+            return None
 
     async def _say_in_text(self, phrase: str, turn_id: int, spoken_turn: dict) -> None:
         """05.12 (owner): the voice is down - the phrase is shown under the avatar, at the pace of speech. It counts as
         said (an interruption keeps where it stopped), and the turn goes on as if spoken."""
-        seconds = max(1.6, len(phrase) / 14.0)              # ~14 letters a second: the pace of his speech
+        seconds = max(float(os.getenv("TELEPAT_TEXT_MIN_SECONDS", "3")),       # ~14 letters a second: his pace
+                      len(phrase) / float(os.getenv("TELEPAT_TEXT_LETTERS_PER_SECOND", "14")))
         begin = max(self._playback_until, monotonic())
         if spoken_turn.get("t0") is None:
             spoken_turn["t0"] = begin
@@ -2164,6 +2293,7 @@ class VoiceSession:
         await self.websocket.send_json({"type": "subtitle", "text": phrase, "ms": round(seconds * 1000),
                                         "turn_id": turn_id})
         await self.websocket.send_json({"type": "say", "text": phrase, "turn_id": turn_id})
+        await asyncio.sleep(seconds)                         # read to the end before the next phrase
 
     async def _voice_of(self, phrase: str, language: str, out: asyncio.Queue, turn_id: int) -> None:
         """The voice of one phrase from Yandex. 23.11 (owner: «верни, как было раньше») - as in the avatar before

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
+import logging
 import os
 import weakref
 from collections.abc import AsyncIterator, Coroutine
@@ -26,6 +28,8 @@ from .response_policy import ResponsePolicyError, apply_response_policy
 from .session_service import session_store
 
 
+
+logger = logging.getLogger(__name__)
 
 def _parse_time(raw):
     from datetime import datetime, timezone
@@ -245,6 +249,31 @@ class Orchestrator:
 
         return response
 
+    @contextlib.asynccontextmanager
+    async def _spoken_turn_slot(self, lock: asyncio.Lock, meta: dict):
+        """05.12 (owner): «он никогда не должен молчать» - a spoken answer waits for the previous one at most
+        SLOT_WAIT s; a previous answer that still holds the session (interrupted, not yet closed) never keeps the
+        new one silent. Told on the board either way."""
+        wait = float(os.getenv("TELEPAT_SPOKEN_SLOT_WAIT", "2.0"))
+        hook = meta.get("on_event")
+        if lock.locked() and hook is not None:
+            with contextlib.suppress(Exception):
+                hook("Очередь: прошлый ответ ещё не отпустил — жду до " + f"{wait:.0f}" + " с")
+        got = False
+        try:
+            await asyncio.wait_for(lock.acquire(), timeout=wait)
+            got = True
+        except asyncio.TimeoutError:
+            logger.warning("Spoken turn: the previous answer still holds the session - going on without waiting")
+            if hook is not None:
+                with contextlib.suppress(Exception):
+                    hook("Очередь: прошлый ответ не отпустил за " + f"{wait:.0f}" + " с — отвечаю без ожидания")
+        try:
+            yield
+        finally:
+            if got:
+                lock.release()
+
     async def stream_chat(self, request: ChatRequest, meta: dict) -> AsyncIterator[str]:
         """Spoken (live avatar) turn: reply text piece by piece, so the voice starts on the
         first sentence. History and memory are written only when the reply finished
@@ -258,7 +287,7 @@ class Orchestrator:
         meta["user_id"] = session.user_id
         meta["session_id"] = session.session_id
         lock = await self._turn_lock(session.session_id)
-        async with lock:
+        async with self._spoken_turn_slot(lock, meta):
             started = perf_counter()
             intent = classify_intent(request.message, has_astro=session.astro_summary is not None)
             plan = build_plan(intent)

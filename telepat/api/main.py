@@ -733,6 +733,10 @@ async def voice_socket(websocket: WebSocket) -> None:
             except seans.SeansError:
                 ref = None
             paid_chart = await entry_notes.paid_chart(ref) if ref else None
+            # 05.12 (owner): the page connects again by itself after a dropped line - the old connection may not have
+            # noticed yet and still holds the code; the same talk takes it over
+            if (params.get("resume") or "") == "1" and paid_chart is not None and paid_chart.state == "ready":
+                seans.release(talk_kod)
             if paid_chart is None or paid_chart.state != "ready" or not seans.claim(talk_kod):
                 await websocket.accept()
                 await websocket.send_json({"type": "error", "stage": "pass", "message": "paid_talk_unavailable"})
