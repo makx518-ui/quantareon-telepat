@@ -655,7 +655,7 @@ def _remote() -> bool:
 
 
 # 23.11: the reading method changed (the site's day method, the lunar day) - charts read the old way are read anew
-_METHOD = "5"
+_METHOD = "6"   # 05.12: + the brief for the live talk (section 13) - a chart read before is read anew
 
 
 def _snap_name(key: tuple[str, str]) -> str:
