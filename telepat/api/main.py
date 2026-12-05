@@ -490,9 +490,11 @@ async def owner_test_chart(request: Request) -> dict:
         return {"ok": True, "off": True}
     if not entry_notes.enabled():
         raise HTTPException(status_code=503, detail="entry_chart_off")
-    # 23.11 (owner): «на админ-странице закрепи Ижевск» - his test chart is always at home, VPN or not
+    # 05.12 (owner): «я могу тоже уехать» - his test chart is read for the city he confirmed in «Ваш город … ?»,
+    # like a visitor's; Izhevsk only when the page sent no city (an old page)
     from telepat.voice.session import OWNER_HOME
-    place = {"city": OWNER_HOME["city"], "lat": OWNER_HOME["lat"], "lon": OWNER_HOME["lon"], "tz": OWNER_HOME["tz"]}
+    place = _start_place(body) or {"city": OWNER_HOME["city"], "lat": OWNER_HOME["lat"], "lon": OWNER_HOME["lon"],
+                                   "tz": OWNER_HOME["tz"]}
     lat, lon = place["lat"], place["lon"]
     chart = await entry_notes.owner_test_start(place)
     if chart is None:

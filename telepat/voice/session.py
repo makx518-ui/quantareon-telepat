@@ -746,12 +746,6 @@ class VoiceSession:
                 logger.warning("Could not note the opener")
             self._last_said = text
             self._trace("opener", text)
-            if self._here() and not self._weather_task:        # 12.11: the weather where he is, in advance
-                from telepat.llm import world
-
-                async def know_weather() -> None:
-                    self._weather_here = await world.here_now(self._here())
-                self._weather_task = asyncio.create_task(know_weather())
             # 30.11 (owner): «карту только при нажатии оракула» - the chart is the one counted the second he pressed
             # the avatar (the page asked for it then); a press that left no chart - it is counted now. Nothing is
             # taken from an earlier talk, even of the same day.
@@ -764,6 +758,13 @@ class VoiceSession:
                 if test is None and _en.enabled():
                     test = await _en.owner_test_start({k: OWNER_HOME[k] for k in ("city", "lat", "lon", "tz")})
             self._start_entry_chart(paid=self.talk_until is not None, preset=test)
+            # 05.12: after the chart - the weather of the city the chart was confirmed for
+            if self._here() and not self._weather_task:        # 12.11: the weather where he is, in advance
+                from telepat.llm import world
+
+                async def know_weather() -> None:
+                    self._weather_here = await world.here_now(self._here())
+                self._weather_task = asyncio.create_task(know_weather())
             # 24.11: the wait for the chart runs aside - the browser's messages (his microphone) keep flowing
             self._opening_task = asyncio.create_task(self._open_after_chart(text))
         elif kind == "ping":
@@ -1380,7 +1381,11 @@ class VoiceSession:
         return out
 
     def _here(self) -> dict | None:
-        """Where he is: the site's wheel; for Влад without it - Izhevsk (the sky's home too)."""
+        """Where he is: the city confirmed for his chart («Ваш город … ? Верно»), else the site's wheel; for Влад
+        without either - Izhevsk. 05.12 (owner): under a VPN the wheel may stand in another country."""
+        chart_place = getattr(self._entry, "place", None) if self._entry is not None else None
+        if isinstance(chart_place, dict) and chart_place.get("lat") is not None:
+            return chart_place
         if self.place:
             return self.place
         return OWNER_HOME if self.owner else None
