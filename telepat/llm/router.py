@@ -195,20 +195,18 @@ class LLMRouter:
             sink: dict = {}
             pieces = candidate.stream(context, sink).__aiter__()
             try:
-                while True:
-                    try:
-                        if not sent:
-                            # no brain holds the voice: silent too long -> the next one answers instead
-                            # (12.11 Sonnet; 13.11 every brain - Qwen once hung on Groq)
-                            piece = await asyncio.wait_for(pieces.__anext__(), timeout=first_wait)
-                        else:
-                            piece = await pieces.__anext__()
-                    except StopAsyncIteration:
-                        break
-                    if not sent:
-                        sent = True
-                        meta["first_token_ms"] = round((perf_counter() - started) * 1000)
+                try:
+                    # no brain holds the voice: silent too long -> the next one answers instead
+                    # (12.11 Sonnet; 13.11 every brain - Qwen once hung on Groq)
+                    piece = await asyncio.wait_for(pieces.__anext__(), timeout=first_wait)
+                except StopAsyncIteration:
+                    piece = None
+                if piece is not None:
+                    sent = True
+                    meta["first_token_ms"] = round((perf_counter() - started) * 1000)
                     yield piece
+                    async for piece in _rest_with_rescue(self, context, meta, name, pieces, [piece]):
+                        yield piece
             except Exception as exc:
                 runtime_metrics.record("llm", (perf_counter() - started) * 1000, ok=False, provider=name)
                 logger.warning("LLM stream %s failed: %s", name, type(exc).__name__)
@@ -235,6 +233,61 @@ class LLMRouter:
         meta["provider"] = provider_name
         meta["first_token_ms"] = round((perf_counter() - started) * 1000)
         yield text
+
+
+_GROQ_FAMILY = {"qwen", "groq"}
+
+
+def _service(name: str) -> str:
+    return "groq" if name in _GROQ_FAMILY else name
+
+
+async def _rest_with_rescue(router: "LLMRouter", context: ContextPacket, meta: dict, name: str, pieces,
+                            said: list[str]):
+    """05.12 (owner): «если он замолчал посреди ответа, через 5 сек продолжает с того же момента». The rest of a
+    started answer; its brain silent MID_STALL s (or broken) - another brain, on another service first, goes on
+    from the very word it stopped at (prompt: continue_from)."""
+    stall = float(os.getenv("TELEPAT_AVATAR_MID_STALL", "5.0"))
+    first_wait = float(os.getenv("TELEPAT_AVATAR_FIRST_WORD_TIMEOUT", "6.0"))
+    while True:
+        try:
+            piece = await asyncio.wait_for(pieces.__anext__(), timeout=stall)
+        except StopAsyncIteration:
+            return
+        except Exception as exc:
+            reason = "молчал " + f"{stall:.0f}".replace(".", ",") + " сек" if isinstance(exc, asyncio.TimeoutError) \
+                else type(exc).__name__
+            logger.warning("LLM stream %s stalled mid-answer: %s", name, reason)
+            with contextlib.suppress(Exception):
+                await pieces.aclose()
+            break
+        said.append(piece)
+        yield piece
+    style = dict(context.response_style or {})
+    style["continue_from"] = "".join(said)
+    rescue_context = context.model_copy(update={"response_style": style})
+    order = [n for n in router._stream_order(context) if n != name]
+    order = [n for n in order if _service(n) != _service(name)] + [n for n in order if _service(n) == _service(name)]
+    for other in order:
+        candidate = router.get(other)
+        if candidate is None or not candidate.configured or other == "mock" or not hasattr(candidate, "stream"):
+            continue
+        more = candidate.stream(rescue_context, {}).__aiter__()
+        try:
+            piece = await asyncio.wait_for(more.__anext__(), timeout=first_wait)
+        except BaseException as exc:
+            with contextlib.suppress(Exception):
+                await more.aclose()
+            if isinstance(exc, asyncio.CancelledError):
+                raise
+            continue
+        meta["route"] = f"{name} замолчал посреди ответа — продолжил {other} с того же места"
+        meta["mid_answer_rescue"] = other
+        yield (" " if said and not said[-1][-1:].isspace() and not piece[:1].isspace() else "") + piece
+        async for piece in more:
+            yield piece
+        return
+    raise TimeoutError("the answer stopped in the middle and no brain could go on")
 
 
 async def _first_piece(name: str, candidate, context: ContextPacket):
@@ -325,7 +378,7 @@ async def _race_stream_impl(router: "LLMRouter", context: ContextPacket, meta: d
         meta["fallback_reason"] = failures.get(one) or "slow"
     yield piece
     try:
-        async for piece in pieces:
+        async for piece in _rest_with_rescue(router, context, meta, name, pieces, [piece]):
             yield piece
     except Exception as exc:
         runtime_metrics.record("llm", (perf_counter() - started) * 1000, ok=False, provider=name)
