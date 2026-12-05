@@ -81,10 +81,18 @@ _TECH = re.compile(r"карт[аеуы]|дом[аеу]?\b|асцендент|г�
                    r"придум|откуда ты взял|ошиб|\d", re.I)
 
 
-def worth_reading(text: str) -> tuple[bool, str]:
-    """Is there something for the psychologist in his words? (yes/no, and why - for the board)."""
+_PERSONAL_Q = re.compile(r"(?:чувству|ощуща|на душе|как ты|что ты|тебе|тебя|тобой|твой|твоя|твоё|сам\b|хочешь|"
+                         r"боишься|держит|тянет|устал|сил)[^?]{0,120}\?\s*$", re.I)
+
+
+def worth_reading(text: str, asked: str = "") -> tuple[bool, str]:
+    """Is there something for the psychologist in his words? (yes/no, and why - for the board). `asked` - the avatar's
+    last answer: a short «нормально» or «нет» to «как ты сам себя чувствуешь?» is an answer about himself."""
     t = (text or "").strip()
     words = re.findall(r"[а-яёa-z]+", t.lower())
+    last = (asked or "").strip()
+    if words and last and _PERSONAL_Q.search(last[-200:]) and not _TECH.search(t):
+        return True, "ответ на личный вопрос"
     if not words or _EMPTY.match(t):
         return False, "короткая реплика без содержания"
     if _FEELING.search(t):

@@ -12,3 +12,11 @@ def test_the_psychologist_wakes_only_on_what_matters():
             "С женой опять поругались, я не знаю, как с ней говорить."]
     assert not any(worth_reading(t)[0] for t in skip)
     assert all(worth_reading(t)[0] for t in read)
+
+
+def test_a_short_answer_to_a_personal_question_is_read():
+    from telepat.psychology.supervisor import worth_reading
+    asked = "Иногда самый сильный шаг — ничего не решать. Как ты сам себя чувствуешь в этом?"
+    assert worth_reading("Нормально.", asked) == (True, "ответ на личный вопрос")
+    assert worth_reading("Нет.", asked)[0]
+    assert not worth_reading("Отлично.", "Карта посчитана на 18:43.")[0]

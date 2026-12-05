@@ -1349,7 +1349,8 @@ class VoiceSession:
         # background psychologist wakes on feelings, his life, a story about himself, a long reply; «да», «понял» and
         # questions about the chart are skipped. A safety: four skipped replies with enough said - read anyway.
         from telepat.psychology.supervisor import worth_reading
-        worth, why = worth_reading(text)
+        last_said = next((x for who, x in reversed(self._dialog[:-1]) if who != "он"), "")
+        worth, why = worth_reading(text, last_said)
         self._psy_skipped = getattr(self, "_psy_skipped", [])
         if not worth:
             self._psy_skipped.append(text)
