@@ -1956,9 +1956,8 @@ class VoiceSession:
                     if ready:
                         async for chunk in _replay(ready):
                             await out.put(chunk)
-                    elif not await self._voice_with_retry(phrase, language, out, turn_id):
-                        # 05.12 (owner): the voice did not come twice - he answers in text (subtitles)
-                        await out.put({"text": phrase})
+                    else:
+                        await self._voice_of(phrase, language, out, turn_id)
                 except Exception as exc:
                     await out.put(exc)
                 finally:
