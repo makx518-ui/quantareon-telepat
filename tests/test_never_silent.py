@@ -249,3 +249,71 @@ def test_the_board_hears_each_step_of_the_brain_race(fast, monkeypatch):
     meta = {"on_event": seen.append}
     router._tell(meta, "Мозг: Квин молчит 2.0 с — спрашиваю второй Квин")
     assert seen == ["Мозг: Квин молчит 2.0 с — спрашиваю второй Квин"]
+
+
+# ── «ты здесь? продолжим?»
+def _quiet_session(monkeypatch):
+    monkeypatch.setenv("TELEPAT_IDLE_FIRST_SECONDS", "0.6")
+    monkeypatch.setenv("TELEPAT_IDLE_SECOND_SECONDS", "0.8")
+    s = VoiceSession(WS(), user_id="u", session_id="quiet", language="ru", audio_mode="pcm", owner=True)
+    asked = []
+
+    async def respond(transcript, **kw):
+        asked.append((round(time.monotonic() - t0, 1), kw.get("fixed")))
+    monkeypatch.setattr(s, "_respond_streaming", respond)
+    t0 = time.monotonic()
+    s._playback_until = time.monotonic()                              # the avatar has just finished speaking
+    return s, asked
+
+
+def test_quiet_30_then_60_seconds_he_asks_twice_then_waits(fast, monkeypatch):
+    s, asked = _quiet_session(monkeypatch)
+
+    async def run():
+        task = asyncio.create_task(s._ask_when_quiet())
+        await asyncio.sleep(3.5)
+        task.cancel()
+    asyncio.run(run())
+    assert [p for _, p in asked] == [S.IDLE_FIRST_PHRASE, S.IDLE_SECOND_PHRASE]
+    assert 0.5 <= asked[0][0] <= 1.3 and asked[1][0] - asked[0][0] >= 0.7
+
+
+def test_his_voice_resets_the_quiet_count(fast, monkeypatch):
+    s, asked = _quiet_session(monkeypatch)
+
+    async def run():
+        task = asyncio.create_task(s._ask_when_quiet())
+        await asyncio.sleep(0.4)
+        s._speech_start_at = s._voice_end_at = time.monotonic()      # he said something
+        await asyncio.sleep(0.4)
+        early = list(asked)
+        await asyncio.sleep(0.6)
+        task.cancel()
+        return early
+    early = asyncio.run(run())
+    assert early == [] and [p for _, p in asked] == [S.IDLE_FIRST_PHRASE]
+
+
+def test_no_question_while_an_answer_is_on_the_way(fast, monkeypatch):
+    s, asked = _quiet_session(monkeypatch)
+
+    async def run():
+        s._response_task = asyncio.create_task(asyncio.sleep(2.0))   # an answer is being prepared
+        task = asyncio.create_task(s._ask_when_quiet())
+        await asyncio.sleep(1.5)
+        task.cancel()
+    asyncio.run(run())
+    assert asked == []
+
+
+def test_a_resumed_line_goes_on_with_one_short_phrase_not_a_greeting(fast, monkeypatch):
+    s = VoiceSession(WS(), user_id="u", session_id="resumed", language="ru", audio_mode="pcm", owner=False)
+    said = []
+
+    async def open_after(text):
+        said.append(text)
+    monkeypatch.setattr(s, "_open_after_chart", open_after)
+    monkeypatch.setattr(s, "_ask_when_quiet", lambda: asyncio.sleep(0))
+    asyncio.run(s._handle_control('{"type": "open", "resume": true}'))
+    asyncio.run(asyncio.sleep(0.05))
+    assert said == [S.RESUME_BACK_PHRASE]
