@@ -590,3 +590,46 @@ def test_the_live_word_does_not_fool_the_watchdog(fast, monkeypatch):
                         lambda p: 0.05)
     asyncio.run(answer(s, watch=True, timeout=6.0))
     assert "Ответ со второго мозга." in said(ws)
+
+
+# ── 05.12 (owner's test 20:48): the line dropped while he spoke; back - «Ты разве не понял, что я сказал?»
+def test_after_a_dropped_line_the_talk_is_given_back_and_his_lost_words_are_answered(fast, monkeypatch):
+    from telepat.core.session_service import session_store
+    s = VoiceSession(WS(), user_id="u-drop", session_id="dropped-line-1", language="ru", audio_mode="pcm", owner=False)
+    said, heard = [], []
+
+    async def open_after(text):
+        said.append(text)
+    async def on_transcript(text):
+        heard.append(text)
+    monkeypatch.setattr(s, "_open_after_chart", open_after)
+    monkeypatch.setattr(s, "_on_transcript", on_transcript)
+    monkeypatch.setattr(s, "_ask_when_quiet", lambda: asyncio.sleep(0))
+    msg = {"type": "open", "resume": True,
+           "talk": [{"who": "ты", "text": "Здравствуй. О чём хочешь поговорить?"},
+                    {"who": "он", "text": "О напряжении."}, {"who": "ты", "text": "Расскажи, где сильнее всего?"},
+                    {"who": "кто-то", "text": "чужое"}],
+           "pending": "В декабре очень сложный период. И интересно, что к новому году все"}
+
+    async def run():
+        import json
+        await s._handle_control(json.dumps(msg, ensure_ascii=False))
+        await asyncio.sleep(0.1)
+    asyncio.run(run())
+    assert said == [S.RESUME_PENDING_PHRASE]
+    assert heard == [msg["pending"]]
+    history = session_store.get_or_create(session_id="dropped-line-1", user_id="u-drop", language="ru").history
+    assert [(t.role, t.content) for t in history][:3] == [("assistant", "Здравствуй. О чём хочешь поговорить?"),
+                                                          ("user", "О напряжении."),
+                                                          ("assistant", "Расскажи, где сильнее всего?")]
+    assert s.websocket.of("server") and s.websocket.of("server")[0]["boot"] == S.BOOT_ID
+
+
+def test_a_server_that_remembers_the_talk_keeps_its_own(fast, monkeypatch):
+    from telepat.core.session_service import session_store
+    session = session_store.get_or_create(session_id="dropped-line-2", user_id="u-drop2", language="ru")
+    session_store.append(session.session_id, "user", "своё")
+    s = VoiceSession(WS(), user_id="u-drop2", session_id="dropped-line-2", language="ru", audio_mode="pcm")
+    assert s._restore_talk([{"who": "он", "text": "со страницы"}]) == 0
+    assert [t.content for t in session_store.get_or_create(session_id="dropped-line-2", user_id="u-drop2",
+                                                           language="ru").history] == ["своё"]
