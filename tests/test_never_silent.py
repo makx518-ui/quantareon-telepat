@@ -515,3 +515,36 @@ def test_he_asks_about_astrology_himself_and_gets_a_real_answer(fast, monkeypatc
     assert said.startswith("Луна у тебя в Скорпионе")                  # asked - answered
     meta = s._entry_meta("Мне тяжело, всё валится из рук.")
     assert "АСТРОЛОГИЯ" not in meta.get("astro_days", "") and not s._sky_ok   # not asked - the chart stays behind
+
+
+# ── 05.12 (owner's test 20:17: 17 s of silence after his question): «больше 10 секунд — он должен переспросить»
+def test_ten_seconds_of_silence_the_avatar_asks_again_and_it_is_heard(fast, monkeypatch):
+    def brain(n, context):
+        return [(0.05, "Ответ, который лицо не произнесло. "), (5.0, "Поздний хвост.")]
+    s, ws, _ = make(monkeypatch, brain, lambda p: 0.1)
+    s._opened = True
+
+    async def run():
+        s._turn_counter = s._active_turn_id = 1
+        s._response_task = asyncio.create_task(s._respond_streaming("вопрос", turn_language="ru", turn_id=1,
+                                                                    heard_at=time.monotonic()))
+        while not ws.of("audio_start"):
+            await asyncio.sleep(0.02)
+        await s._handle_control('{"type": "silence_rescue", "measured": true}')
+        for _ in range(100):
+            if any(m.get("text") == S.SILENCE_PHRASE for m in ws.of("say")):
+                break
+            await asyncio.sleep(0.05)
+        await asyncio.gather(s._response_task, return_exceptions=True)
+    asyncio.run(run())
+    assert S.SILENCE_PHRASE in said(ws)
+    assert "Поздний хвост." not in said(ws)                  # the lost answer is stopped, not mixed in
+    assert any("Тишина 10 сек" in (m.get("text") or "") for m in ws.of("tool"))
+    rescue = [m for m in ws.of("audio_start") if m.get("turn_id") == s._active_turn_id]
+    assert rescue and s._active_turn_id != 1
+
+
+def test_no_rescue_before_the_talk_opened(fast, monkeypatch):
+    s, ws, _ = make(monkeypatch, long_answer, lambda p: 0.1)
+    asyncio.run(s._handle_control('{"type": "silence_rescue"}'))
+    assert not ws.of("say")

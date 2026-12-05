@@ -41,6 +41,10 @@ WATCH_PHRASE = os.getenv("TELEPAT_WATCH_PHRASE", "Секунду, я здесь,
 RESUME_BACK_PHRASE_EN = os.getenv("TELEPAT_RESUME_BACK_PHRASE_EN", "I'm back. Let's go on.")
 IDLE_FIRST_PHRASE_EN = os.getenv("TELEPAT_IDLE_FIRST_PHRASE_EN", "Are you there? Shall we go on?")
 IDLE_SECOND_PHRASE_EN = os.getenv("TELEPAT_IDLE_SECOND_PHRASE_EN", "I'm here. Whenever you want to go on, just say so.")
+# 05.12 (owner: «больше 10 секунд тишина — критично, он должен переспросить»): the page heard no voice from the
+# face for 10 s after his words - the avatar asks again
+SILENCE_PHRASE = os.getenv("TELEPAT_SILENCE_PHRASE", "Прости, я тебя не расслышал. Повтори, пожалуйста.")
+SILENCE_PHRASE_EN = os.getenv("TELEPAT_SILENCE_PHRASE_EN", "Sorry, I didn't catch that. Could you say it again?")
 WATCH_PHRASE_EN = os.getenv("TELEPAT_WATCH_PHRASE_EN", "One moment, I'm here, answering now.")
 _BRAIN_NAME = {"qwen": "Квин", "sonnet": "Сонет", "gpt": "GPT"}
 RESUME_WORD_EN = os.getenv("TELEPAT_RESUME_WORD_EN", "Let me continue.")   # the English page
@@ -841,6 +845,8 @@ class VoiceSession:
             idle = getattr(self, "_idle_task", None)
             if idle is None or idle.done():
                 self._idle_task = asyncio.create_task(self._ask_when_quiet())
+        elif kind == "silence_rescue":
+            await self._silence_rescue(bool(message.get("measured")))
         elif kind == "ping":
             await self.websocket.send_json({"type": "pong"})
         elif kind == "playback_end":
@@ -1264,6 +1270,21 @@ class VoiceSession:
         self._response_task = asyncio.create_task(self._respond_streaming(
             "…", turn_language=self._turn_language(), turn_id=self._turn_counter,
             heard_at=monotonic(), proactive=True, day_ready=True))
+
+    async def _silence_rescue(self, measured: bool) -> None:
+        """05.12 (owner's test 20:17: 17 s of silence after his question, «пришлось вытаскивать»): the page heard
+        no voice from the face for 10 s after his words. Whatever is under way stops; a ready phrase asks him again."""
+        if self._closed or not self._opened:
+            return
+        self._trace("silence rescue", "measured" if measured else "by voice start")
+        await self._send_quiet({"type": "tool", "text": "Тишина 10 сек — аватар переспрашивает"
+                                + ("" if measured else " (звук лица не измерить — по началу голоса)")})
+        self._audio_playback_active = False
+        self._playback_turn_id = None
+        self._playback_until = 0.0
+        self._answer_ended_at = monotonic()
+        language = self._turn_language()
+        await self._say_fixed(SILENCE_PHRASE if language.lower().startswith("ru") else SILENCE_PHRASE_EN, language)
 
     async def _say_fixed(self, text: str, language: str | None) -> None:
         """A ready phrase (no model): «Я рядом. Продолжай, когда захочешь.»"""
