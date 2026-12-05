@@ -453,6 +453,7 @@ class VoiceSession:
         self._thought_from = 0.0       # when this thought of his began (his first speech of it)
         self._voice_cues = ""
         self._psy_notes = ""
+        self._trouble_shown = False                  # 05.12: «Неполадки со звуком» - only after a minute without voice
         self._cost = None                      # 05.12 (owner): the talk's cost on his board (talk_cost.TalkCost)
         if owner:
             from telepat.observability.talk_cost import TalkCost
@@ -2295,8 +2296,99 @@ class VoiceSession:
                                                                     f"({type(exc).__name__}) — ответ идёт дальше"})
                 return "played" if ph_start is not None else "nothing"
 
+            async def get_sound(phrase: str, out: asyncio.Queue, ordered_at: float):
+                """05.12 (owner: «никогда не замолкал и не зависал; окно убрать; ошибка — только больше минуты, и ша»):
+                the first sound of the phrase. No sound in SECOND_TRY s (Yandex gives it in 0.6-0.9 s) or an error -
+                the phrase is asked once more on its own new connection, IN PARALLEL (nothing is cut, the first sound
+                wins), and again, until it comes. The phrase is never dropped: more than a minute without any voice -
+                one line «Неполадки со звуком» on the screen, and the asking goes on. (None, why) only when the turn
+                is over (he interrupted) or the talk is closed."""
+                second = float(os.getenv("TELEPAT_VOICE_SECOND_TRY_SECONDS", "3"))
+                queues = [out]
+                getters = {asyncio.create_task(out.get()): 0}
+                next_try = ordered_at + second
+                silent_from = max(ordered_at, monotonic())
+                why = ""
+
+                async def take(done):
+                    nonlocal why
+                    for task in done:
+                        i = getters.pop(task)
+                        got = task.result()
+                        if isinstance(got, (bytes, bytearray)):
+                            if got:
+                                return i, bytes(got)
+                            getters[asyncio.create_task(queues[i].get())] = i
+                        elif isinstance(got, Exception):
+                            code = str(getattr(getattr(got, "response", None), "status_code", "") or "")
+                            why = "Яндекс ответил ошибкой (" + type(got).__name__ + (" " + code if code else "") + ")"
+                            self._trace(f"voice error #{turn_id}", why)
+                        else:
+                            why = "Яндекс не дал голоса"
+                    return None
+
+                async def got_it(hit):
+                    if hit[0]:
+                        await self._send_quiet({"type": "tool", "text": f"Голос пришёл с попытки {hit[0] + 1}"})
+                    await voice_trouble(True)
+                    return queues[hit[0]], hit[1], ""
+
+                try:
+                    while True:
+                        if turn_id != self._active_turn_id or self._closed:
+                            return None, None, "ответ прерван"
+                        # a sound already there is taken first - before a new try
+                        if getters:
+                            ready, _ = await asyncio.wait(set(getters), timeout=0)
+                            hit = await take(ready) if ready else None
+                            if hit:
+                                return await got_it(hit)
+                        now = monotonic()
+                        if now - silent_from >= float(os.getenv("TELEPAT_VOICE_TROUBLE_SECONDS", "60")):
+                            await voice_trouble(False, since=silent_from)
+                        at_once = int(os.getenv("TELEPAT_VOICE_TRIES_AT_ONCE", "6"))
+                        if len(getters) < at_once and now >= next_try:
+                            q: asyncio.Queue = asyncio.Queue()
+                            makers.append(asyncio.create_task(make_voice_fresh(phrase, q)))
+                            queues.append(q)
+                            getters[asyncio.create_task(q.get())] = len(queues) - 1
+                            # after a minute without voice - a try every SECOND_TRY s, not more often
+                            next_try = now + second
+                            self._trace(f"voice again #{turn_id}", why or "задерживается")
+                            await self._send_quiet({"type": "tool", "text": (
+                                f"Голос: {why or 'фраза задерживается'} — прошу её ещё раз (попытка {len(queues)})")})
+                            continue
+                        wake = next_try if len(getters) < at_once else now + second
+                        if not getters:
+                            await asyncio.sleep(max(0.01, wake - now))
+                            continue
+                        done, _ = await asyncio.wait(set(getters), timeout=max(0.01, wake - now),
+                                                     return_when=asyncio.FIRST_COMPLETED)
+                        hit = await take(done) if done else None
+                        if hit:
+                            return await got_it(hit)
+                        if done and not getters:                 # every try ended in an error - the next one soon
+                            next_try = min(next_try, monotonic() + 1.0)
+                finally:
+                    for task in getters:
+                        task.cancel()
+
+            async def voice_trouble(ok: bool, since: float | None = None) -> None:
+                """05.12 (owner): «если голоса нет больше минуты — тогда пишется, что неполадки» - one line, it goes
+                when the voice is back. No text of the answer is ever shown."""
+                if ok:
+                    if getattr(self, "_trouble_shown", False):
+                        self._trouble_shown = False
+                        await self._send_quiet({"type": "voice_trouble", "on": False})
+                        await self._send_quiet({"type": "tool", "text": "Голос вернулся — строка «Неполадки» убрана"})
+                    return
+                if not getattr(self, "_trouble_shown", False):
+                    self._trouble_shown = True
+                    await self._send_quiet({"type": "voice_trouble", "on": True})
+                    await self._send_quiet({"type": "tool", "text": "Голоса нет больше минуты — на экране «Неполадки "
+                                                                    "со звуком»; голос прошу дальше"})
+
             try:
-                voice_lost = False          # this answer: a phrase failed even on its second try
                 while True:
                     item = await voices.get()
                     if item is None:
@@ -2304,34 +2396,21 @@ class VoiceSession:
                     phrase, out, t0 = item
                     if turn_id != self._active_turn_id:
                         return
-                    # 05.12 (owner: «убрать нахуй это окно вообще»): no text on the screen, ever. The voice of THIS
-                    # phrase did not come (a Yandex error, or nothing 15 s after it was ordered) - it is asked once
-                    # more on a new connection; again nothing - the phrase is skipped and the answer goes on by voice.
-                    first_sound, why = await self._first_sound(out, t0, turn_id)
-                    tries = 1
+                    # 05.12 (owner: «убрать нахуй это окно вообще», «никогда не замолкал»): no text on the screen;
+                    # a phrase whose voice is late is asked again in parallel, the first sound plays
+                    q, first_sound, why = await get_sound(phrase, out, t0)
                     while True:
-                        if first_sound is None:
-                            if tries >= 2 or voice_lost:
-                                voice_lost = voice_lost or tries >= 2
-                                self._trace(f"phrase not voiced #{turn_id}", why)
-                                await self._send_quiet({"type": "tool", "text": (
-                                    f"Голос: фраза не озвучена ({why}) — ответ идёт дальше")})
-                                break
-                            await self._send_quiet({"type": "tool", "text": (
-                                f"Голос: {why} — прошу эту фразу ещё раз, по новому соединению")})
-                            out = asyncio.Queue()
-                            makers.append(asyncio.create_task(make_voice_fresh(phrase, out)))
-                            first_sound, why = await self._first_sound(out, monotonic(), turn_id)
-                            tries += 1
-                            if first_sound is not None:
-                                await self._send_quiet({"type": "tool", "text": "Голос: со второго раза пришёл"})
-                            continue
-                        result = await play(phrase, out, first_sound)
-                        if result == "stop":
+                        if first_sound is None:                  # he interrupted / the talk closed
                             return
-                        if result == "played" or tries >= 2:
+                        result = await play(phrase, q, first_sound)
+                        if result in ("stop", "played"):
+                            if result == "stop":
+                                return
                             break
-                        first_sound, why = None, "голос оборвался до первого звука"
+                        # the voice broke before its first sound reached him - the phrase is asked again
+                        fresh: asyncio.Queue = asyncio.Queue()
+                        makers.append(asyncio.create_task(make_voice_fresh(phrase, fresh)))
+                        q, first_sound, why = await get_sound(phrase, fresh, monotonic())
                 await producer
                 await dispatcher
                 # 08.11: the answer was shortened - the history keeps only what he actually said
@@ -2483,31 +2562,6 @@ class VoiceSession:
             self._trace(f"numbers #{turn_id}", "; ".join(notes))
             await self._send_quiet({"type": "tool", "text": "Цифры не от машины: " + "; ".join(notes)})
         return said
-
-    async def _first_sound(self, out: asyncio.Queue, ordered_at: float, turn_id: int) -> tuple[bytes | None, str]:
-        """05.12 (owner): the first sound of a phrase whose turn it is, or (None, why): Yandex answered an error or
-        nothing, or no sound 15 s after the phrase was ordered (the owner's number). Nothing here closes a connection
-        or touches another phrase; nothing is ever shown as text."""
-        fail_after = float(os.getenv("TELEPAT_VOICE_FAIL_SECONDS", "15"))
-        deadline = ordered_at + fail_after
-        while True:
-            try:
-                item = await asyncio.wait_for(out.get(), timeout=max(0.05, deadline - monotonic()))
-            except asyncio.TimeoutError:
-                item = "timeout"
-            if isinstance(item, (bytes, bytearray)):
-                if not item:
-                    continue
-                return bytes(item), ""
-            if item == "timeout":
-                why = f"голос не пришёл за {fail_after:.0f} с"
-            elif isinstance(item, Exception):
-                detail = str(getattr(getattr(item, "response", None), "status_code", "") or "")
-                why = "Яндекс ответил ошибкой (" + type(item).__name__ + (" " + detail if detail else "") + ")"
-            else:
-                why = "Яндекс не дал голоса"
-            self._trace(f"voice missing #{turn_id}", why)
-            return None, why
 
     async def _voice_of(self, phrase: str, language: str, out: asyncio.Queue, turn_id: int,
                         client: httpx.AsyncClient | None = None) -> None:

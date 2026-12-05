@@ -56,8 +56,8 @@ class WS:
 
 @pytest.fixture
 def fast(monkeypatch):
-    for k, v in {"TELEPAT_VOICE_FAIL_SECONDS": "1.0", "TELEPAT_VOICE_BACK_SECONDS": "0.4",
-                 "TELEPAT_TEXT_MIN_SECONDS": "0.05", "TELEPAT_TEXT_LETTERS_PER_SECOND": "2000",
+    for k, v in {"TELEPAT_VOICE_FAIL_SECONDS": "1.0", "TELEPAT_VOICE_SECOND_TRY_SECONDS": "0.5",
+                 "TELEPAT_VOICE_TROUBLE_SECONDS": "2.0", "TELEPAT_VOICE_TRIES_AT_ONCE": "10",
                  "TELEPAT_ANSWER_WATCH_SECONDS": "1.0", "TELEPAT_SPOKEN_SLOT_WAIT": "0.5",
                  "TELEPAT_CONVERSATION_PROVIDER": "mock"}.items():
         monkeypatch.setenv(k, v)
@@ -70,6 +70,7 @@ def make(monkeypatch, brain, voice):
     s = VoiceSession(ws, user_id="u", session_id=f"never-silent-{id(ws)}", language="ru", audio_mode="pcm", owner=True)
     s.turn_judges = False
     calls = {"n": 0}
+    calls_of: dict[str, int] = {}
 
     async def decide(text, **kw):
         s._brain.last_brain = "qwen"
@@ -87,8 +88,10 @@ def make(monkeypatch, brain, voice):
         meta["provider"] = "fake"
     monkeypatch.setattr(R.llm_router, "stream", stream)
 
-    async def voice_of(phrase, language, out, turn_id):
-        what = voice(phrase)
+    async def voice_of(phrase, language, out, turn_id, client=None):
+        calls_of.setdefault(phrase, 0)
+        calls_of[phrase] += 1
+        what = voice(phrase) if not callable(getattr(voice, "attempt", None)) else voice.attempt(phrase, calls_of[phrase])
         if what == "hang":
             await asyncio.sleep(3600)
         if what == "error":
@@ -100,6 +103,7 @@ def make(monkeypatch, brain, voice):
         for _ in range(2):
             await out.put(b"\0\0" * 2400)              # 0.05 s of voice each
     s._voice_of = voice_of
+    calls["voice"] = calls_of
     return s, ws, calls
 
 
@@ -140,45 +144,65 @@ def test_long_answer_whose_voice_comes_late_but_in_order_stays_voice(fast, monke
     assert said(ws) == PHRASES and not ws.of("subtitle")
 
 
-def test_one_phrase_without_voice_goes_as_text_the_rest_by_voice(fast, monkeypatch):
-    s, ws, _ = make(monkeypatch, long_answer, lambda p: "hang" if p == PHRASES[2] else 0.2)
-    asyncio.run(answer(s))
-    assert said(ws) == PHRASES                                        # the answer never stopped
-    assert [m["text"] for m in ws.of("subtitle")] == [PHRASES[2]]
-    assert ws.of("voice_back")                                        # the next phrase came by voice again
-    assert any("отвечает текстом" in t for t in ws.tools()) and any("Голос вернулся" in t for t in ws.tools())
+class Tries:
+    """A fake Yandex that answers by the try: plan(phrase, n) -> seconds | 'hang' | 'error'."""
+    def __init__(self, plan):
+        self.attempt = plan
+
+    def __call__(self, phrase):
+        return self.attempt(phrase, 1)
 
 
-def test_yandex_down_the_whole_answer_goes_as_text_without_waiting_per_phrase(fast, monkeypatch):
-    s, ws, _ = make(monkeypatch, long_answer, lambda p: "hang")
+def test_a_late_phrase_is_asked_again_in_parallel_and_the_first_sound_plays(fast, monkeypatch):
+    # 05.12 (owner: «убрать окно вообще; никогда не замолкал»): the first try hangs - the second, asked on a new
+    # connection, plays; no text on the screen, the answer goes on by voice
+    s, ws, calls = make(monkeypatch, long_answer, Tries(lambda p, n: "hang" if p == PHRASES[2] and n == 1 else 0.1))
     t0 = time.monotonic()
     asyncio.run(answer(s))
-    took = time.monotonic() - t0
-    assert [m["text"] for m in ws.of("subtitle")] == PHRASES
-    assert took < 1.0 + 9 * 0.4 + 1.5                                 # one 1 s wait, then the short checks only
+    assert said(ws) == PHRASES and not ws.of("subtitle") and not ws.of("voice_trouble")
+    assert calls["voice"][PHRASES[2]] == 2
+    assert any("прошу её ещё раз (попытка 2)" in t for t in ws.tools())
+    assert any("Голос пришёл с попытки 2" in t for t in ws.tools())
+    assert time.monotonic() - t0 < 6
 
 
-def test_a_yandex_error_goes_to_text_at_once(fast, monkeypatch):
-    s, ws, _ = make(monkeypatch, long_answer, lambda p: "error" if p == PHRASES[1] else 0.1)
+def test_a_yandex_error_is_asked_again(fast, monkeypatch):
+    s, ws, calls = make(monkeypatch, long_answer, Tries(lambda p, n: "error" if p == PHRASES[1] and n == 1 else 0.1))
     asyncio.run(answer(s))
-    sub = ws.of("subtitle")
-    assert [m["text"] for m in sub] == [PHRASES[1]] and sub[0]["_t"] < 1.0
-    assert said(ws) == PHRASES
+    assert said(ws) == PHRASES and not ws.of("subtitle")
+    assert any("Яндекс ответил ошибкой" in t for t in ws.tools())
+
+
+def test_a_phrase_is_never_dropped_it_is_asked_until_its_voice_comes(fast, monkeypatch):
+    # 05.12 (owner: «что, если 2 пропуска и уже ошибка? я сказал — больше минуты, и ша»)
+    s, ws, calls = make(monkeypatch, long_answer, Tries(lambda p, n: "hang" if p == PHRASES[2] and n <= 3 else 0.1))
+    asyncio.run(answer(s))
+    assert said(ws) == PHRASES and not ws.of("subtitle")            # nothing skipped
+    assert calls["voice"][PHRASES[2]] == 4
+    assert not ws.of("voice_trouble")                                 # less than a minute - no line
+
+
+def test_more_than_a_minute_without_voice_one_line_then_it_goes_and_the_answer_goes_on(fast, monkeypatch):
+    # TELEPAT_VOICE_TROUBLE_SECONDS is 2 s here (a minute in the talk); tries every 0.5 s - the 7th comes at 3 s
+    s, ws, calls = make(monkeypatch, long_answer, Tries(lambda p, n: "hang" if p == PHRASES[0] and n <= 6 else 0.1))
+    asyncio.run(answer(s, timeout=20))
+    assert [m["on"] for m in ws.of("voice_trouble")] == [True, False]
+    assert said(ws) == PHRASES and not ws.of("subtitle")
+
+
+def test_yandex_down_no_text_ever_the_line_shows_and_he_keeps_asking(fast, monkeypatch):
+    s, ws, calls = make(monkeypatch, long_answer, lambda p: "hang")
+    asyncio.run(answer(s, timeout=4))
+    assert [m["on"] for m in ws.of("voice_trouble")] == [True]
+    assert not ws.of("subtitle") and said(ws) == []
+    assert calls["voice"][PHRASES[0]] >= 6                            # still asking
 
 
 def test_the_voice_breaking_in_a_phrase_does_not_stop_the_answer(fast, monkeypatch):
     s, ws, _ = make(monkeypatch, long_answer, lambda p: "break" if p == PHRASES[3] else 0.1)
     asyncio.run(answer(s))
-    assert said(ws) == PHRASES
+    assert said(ws) == PHRASES and not ws.of("subtitle")
     assert any("оборвался посреди фразы" in t for t in ws.tools())
-
-
-def test_text_waits_to_be_read_before_the_next_phrase(fast, monkeypatch):
-    monkeypatch.setenv("TELEPAT_TEXT_MIN_SECONDS", "0.6")
-    s, ws, _ = make(monkeypatch, long_answer, lambda p: "hang" if p == PHRASES[0] else 0.1)
-    asyncio.run(answer(s))
-    sub, start = ws.of("subtitle")[0], ws.of("audio_start")[0]
-    assert start["_t"] - sub["_t"] >= 0.6                             # the voice starts after the text was read
 
 
 # ── rules 4 and 5: no silence after an interruption, the watchdog
