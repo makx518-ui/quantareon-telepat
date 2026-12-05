@@ -1080,7 +1080,7 @@ def test_stopped_avatar_goes_on_after_quiet(monkeypatch) -> None:
         await asyncio.wait_for(session._resume_when_quiet(cut), timeout=3)
         await session._response_task
     asyncio.run(run())
-    assert said == ["Луна в Скорпионе."]
+    assert said == ["Продолжаю. Луна в Скорпионе."]
     assert session._pending_interrupt is None
 
 
