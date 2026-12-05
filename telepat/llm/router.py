@@ -156,9 +156,12 @@ class LLMRouter:
         # GPT -> Qwen
         if brain == "sonnet":
             return ["openrouter", "qwen", "groq", *rest]
+        # 05.12 (owner's log 10:01: 22 s of silence at «думает», then a normal answer): Qwen, its second try and
+        # GPT are all on Groq - when Groq hangs they hang together. Sonnet on OpenRouter (another service) is the
+        # race's backup after 5 s; the other Groq brain stays behind it.
         if brain == "qwen":
-            return ["qwen", "groq", *rest]
-        return ["groq", "qwen", *rest]
+            return ["qwen", "openrouter", "groq", *rest]
+        return ["groq", "openrouter", "qwen", *rest]
 
     def _stream_race(self, context: ContextPacket, meta: dict, order: list[str]) -> AsyncIterator[str]:
         return _race_stream_impl(self, context, meta, order)

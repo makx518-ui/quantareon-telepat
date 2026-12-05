@@ -151,3 +151,49 @@ async def test_router_records_provider_usage_per_session() -> None:
     assert usage["output_tokens"] == 30
     assert usage["cached_input_tokens"] == 20
     assert usage["models"] == {"usage-model": 1}
+
+
+class _Streamer(ConversationProvider):
+    """05.12: a live-avatar brain that either hangs before its first word or answers at once."""
+
+    def __init__(self, name: str, text: str | None) -> None:
+        self.name, self._text = name, text
+
+    @property
+    def configured(self) -> bool:
+        return True
+
+    async def generate(self, context: ContextPacket) -> str:
+        raise RuntimeError("not used")
+
+    def second(self):
+        return self
+
+    async def stream(self, context: ContextPacket, usage_sink: dict | None = None):
+        import asyncio
+        if self._text is None:
+            await asyncio.sleep(60)                 # Groq hung
+        yield self._text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("brain,first", [("qwen", "qwen"), ("gpt", "groq")])
+async def test_groq_hanging_is_answered_by_sonnet_on_another_service(monkeypatch, brain, first) -> None:
+    # 05.12 (owner's log 10:01): Qwen, its second try and GPT are all on Groq - 22 s of silence when Groq hung
+    import asyncio
+    monkeypatch.setenv("TELEPAT_AVATAR_QWEN_SECOND_AFTER", "0.05")
+    monkeypatch.setenv("TELEPAT_AVATAR_QWEN_HEDGE_AFTER", "0.1")
+    router = LLMRouter()
+    for p in (_Streamer("qwen", None), _Streamer("groq", None), _Streamer("openrouter", "Отвечаю."),
+              _Streamer("gemini", None)):
+        router.register(p)
+    monkeypatch.setattr(router, "_order", lambda requested=None: ["groq", "gemini"])
+    context = ContextPacket(session_id="s", user_id="u", language="ru", current_message="Что ты молчишь?",
+                            intent="casual_conversation", response_style={"spoken": True, "brain": brain})
+    assert router._stream_order(context)[:2] == [first, "openrouter"]
+    meta: dict = {}
+
+    async def first_words():
+        return [p async for p in router.stream(context, meta)]
+    assert await asyncio.wait_for(first_words(), timeout=2) == ["Отвечаю."]
+    assert meta["provider"] == "openrouter" and meta["fallback_from"] == first
