@@ -408,17 +408,6 @@ class Orchestrator:
             except RuntimeError:                 # no running loop (a plain call in tests)
                 pass
 
-    def note_checked_reply(self, *, session_id: str | None, user_id: str | None, language: str,
-                           written: str, checked: str) -> None:
-        """05.12 (owner): the server corrected numbers in the avatar's answer by the machine - the history keeps the
-        corrected answer, so no brain picks up the wrong number again."""
-        if not session_id or not written or written == checked:
-            return
-        session = session_store.get_or_create(session_id=session_id, user_id=user_id, language=language)
-        history = session.history
-        if history and history[-1].role == "assistant" and history[-1].content.strip() == written.strip():
-            history[-1].content = checked
-
     def note_interrupted(self, *, session_id: str | None, user_id: str | None, language: str,
                          question: str, spoken: str, cut_off: bool = True) -> None:
         """Live avatar was interrupted: history keeps only what he really said aloud,
