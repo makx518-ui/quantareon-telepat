@@ -287,20 +287,22 @@ class EntryChart:
                        f"готова: Сонет прочитал все {n} разделов, они у тебя выше.")
 
     def machine_facts(self) -> dict:
-        """05.12: the machine's numbers for the check of every phrase; an older chart (no facts kept) - rebuilt from
-        its hours, lunar day, ascendant and the reader's notes (written from the machine)."""
-        # 05.12 (owner's log 15:00: «карта посчитана на тринадцать ноль три» for an entry at 14:56) - the entry time
-        # is the machine's too
-        entry = self.moment.astimezone(ZoneInfo(self.place.get("tz") or "Europe/Samara")).strftime("%H:%M")
+        """05.12 (owner: «все цифры машинные»): the machine's numbers of this chart, from the machine's text only; an
+        older chart (kept before the facts were) - from the machine's hours, lunar day, ascendant and 30 days."""
         if self.facts and self.facts.get("bodies"):
-            return self.facts if self.facts.get("entry") else {**self.facts, "entry": entry}
-        from telepat.astro import facts_guard
-        key = (len(self.notes or ""), len(self.hours or []))
+            return self.facts
+        from telepat.astro import machine_numbers
+        key = (len(self.srok or ""), len(self.hours or []))
         if getattr(self, "_facts_key", None) != key:
-            self._facts_cache = facts_guard.machine_facts("", self.hours, self.lunar_day, (self.notes, self.srok),
-                                                          asc=self.asc) | {"entry": entry}
+            self._facts_cache = machine_numbers.machine_facts("", self.hours, self.lunar_day, (self.srok,),
+                                                              asc=self.asc)
             self._facts_key = key
         return self._facts_cache
+
+    def labels(self, now: datetime | None = None) -> dict[str, str]:
+        """The labels the brain writes instead of numbers, with the machine's values (machine_numbers)."""
+        from telepat.astro import machine_numbers
+        return machine_numbers.labels(self.machine_facts(), self.moment, self.place.get("tz"), self.lunar_day_till, now)
 
     # ── the knowledge given to the avatar on every turn
     def prompt_block(self, owner: bool = False, with_period: bool = True) -> str:
@@ -323,8 +325,9 @@ class EntryChart:
     def hours_table(self) -> str:
         rows = [f"дом {h['n']:>2} · {h['from']}–{h['to']}{' (уже завтра)' if h['next_day'] else ''} · "
                 f"{time_words(h['from'])} — {time_words(h['to'])} · {h['theme']}" for h in self.hours]
-        return ("ЕГО СУТКИ ПО ДОМАМ (машина, по его часам; это точнее, чем «Сегодня по часам» в заметках; время дома "
-                "называй ровно как здесь, цифрами — например «до 13:13», сам не пересчитывай и не округляй):\n"
+        return ("ЕГО СУТКИ ПО ДОМАМ (машина, по его часам; это точнее, чем «Сегодня по часам» в заметках; время и номер "
+                "дома вслух — только меткой [[дом N]], [[дом N с]], [[дом N до]], [[дом сейчас]]; своими цифрами и "
+                "словами не называй):\n"
                 + "\n".join(rows))
 
     def house_now(self, now: datetime | None = None) -> str:
@@ -434,10 +437,10 @@ class EntryChart:
             self.lunar_day, self.lunar_day_till = data.get("lunnyy_den"), data.get("lunnyy_den_do") or ""
             self.moon_phase = data.get("faza") or ""
             self.srok_read = data.get("srok_chtenie") or ""
-            from telepat.astro import facts_guard
+            from telepat.astro import machine_numbers
             polka = data.get("polka", "")
-            day_texts = tuple(d.get("tekst", "") for d in self.days[:3])
-            self.facts = facts_guard.machine_facts(polka, self.hours, self.lunar_day, day_texts, asc=self.asc)
+            day_texts = tuple(d.get("tekst", "") for d in self.days[:3]) + (self.srok,)
+            self.facts = machine_numbers.machine_facts(polka, self.hours, self.lunar_day, day_texts, asc=self.asc)
             await notify(f"Карта входа посчитана: асцендент {self.asc}")
             self.state = "reading"
             await self._read(data.get("polka", ""), notify)

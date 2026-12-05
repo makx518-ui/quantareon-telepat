@@ -349,8 +349,10 @@ def _past_note(past, began, memory=None) -> str:
                + (f"{minutes} мин" if minutes < 120 else f"{minutes // 60} ч") + " назад)")
     # the retold memory (talk_summary.past_talk); until it is ready (the first seconds) - only his lines:
     # 12.11 (owner's test) Qwen copied its own old answers word for word from the verbatim lines
-    lines = (memory.strip() if memory else "Что говорил собеседник:\n" + "\n".join(
-        "— " + (t.content or "").strip()[:300] for t in past if t.role == "user"))
+    # 05.12 (owner): the old talk's chart (times, degrees, houses) is not carried into the new one
+    from telepat.astro.machine_numbers import scrub
+    lines = (scrub(memory.strip()) if memory else "Что говорил собеседник:\n" + "\n".join(
+        "— " + scrub((t.content or "").strip()[:300]) for t in past if t.role == "user" and scrub(t.content or "")))
     return ("Твоя память о прошлом разговоре" + ago + ". Это прошлое: тот разговор закончился, сейчас идёт "
             "новый, он начался в " + _local(began).strftime("%H:%M") + " с твоего приветствия. Из прошлого "
             "бери смысл — что собеседник рассказывал, о чём договорились, что уже выяснили, — и если спросит "

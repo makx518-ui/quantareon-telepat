@@ -21,9 +21,9 @@ PHRASES = [  # the owner's log 05.12 11:36 - a real long answer, sentence by sen
     "Сегодняшний день у тебя выстроен вокруг вопроса «зачем».",
     "Ты пришёл с ощущением, что накопил много опыта, ресурсов и знаний, и теперь важно понять, кому это нужно.",
     "Это не про деньги в прямом смысле, а про твоё внутреннее право на то, что ты создал.",
-    "Днём, примерно с часа до двух, может возникнуть сомнение, стоит ли вообще этим делиться.",
+    "Днём может возникнуть сомнение, стоит ли вообще этим делиться.",   # 05.12: its own hours are cut now
     "Это не ошибка, а естественная защита, и её не нужно ломать силой.",
-    "Ближе к трём-четырём часам внутри станет яснее, и ты поймёшь, что отдача не обесценивает тебя.",
+    "Ближе к вечеру внутри станет яснее, и ты поймёшь, что отдача не обесценивает тебя.",
     "Вечер будет насыщенным, особенно в общении, там будет и тепло, и риск резкости.",
     "Если почувствуешь, что хочешь сказать что-то лишнее или обидное, лучше сделать паузу.",
     "Твоё слово сегодня имеет вес, и лучше потратить его на то, что действительно важно.",
@@ -317,3 +317,29 @@ def test_a_resumed_line_goes_on_with_one_short_phrase_not_a_greeting(fast, monke
     asyncio.run(s._handle_control('{"type": "open", "resume": true}'))
     asyncio.run(asyncio.sleep(0.05))
     assert said == [S.RESUME_BACK_PHRASE]
+
+
+# ── 05.12 (owner): «все цифры машинные, ни в коем случае не от аватара»
+def test_the_voice_says_only_the_machines_numbers(fast, monkeypatch):
+    from datetime import datetime, timezone
+    from telepat.astro import machine_numbers as M
+    facts = M.machine_facts('<угол имя="Асцендент" дом="1" градус="27" знак="Телец" />',
+                            [{"n": 1, "from": "14:56", "to": "16:01"}, {"n": 2, "from": "16:01", "to": "17:05"}], 26)
+    entry = datetime.now(timezone.utc).replace(microsecond=0)
+    lines = ["Карта посчитана на [[вход]], асцендент [[Асцендент]].",
+             "Сейчас идёт первый дом, до одиннадцати тринадцать, ты в фокусе на себе.",
+             "Потом [[дом 2]], тема денег и ресурсов.",
+             "Днём, примерно с часа до двух, может возникнуть сомнение, стоит ли этим делиться.",
+             "Ближе к трём-четырём часам внутри станет яснее."]
+    s, ws, _ = make(monkeypatch, lambda n, c: [(0.02, x + " ") for x in lines], lambda p: 0.1)
+    s._entry = SimpleNamespace(labels=lambda now=None: M.labels(facts, entry, "Europe/Samara", "", now),
+                               live_line=lambda owner=False: "", prompt_block=lambda **k: "", days=[], place={})
+    asyncio.run(answer(s))
+    voiced = " ".join(said(ws))
+    hhmm = entry.astimezone(__import__("zoneinfo").ZoneInfo("Europe/Samara")).strftime("%H:%M")
+    assert f"Карта посчитана на {hhmm}, асцендент в двадцать седьмом градусе Тельца." in voiced
+    assert "Потом второй дом, с 16:01 до 17:05, тема денег и ресурсов." in voiced
+    for own in ("одиннадцати", "первый дом", "с часа", "до двух", "трём", "четырём", "[["):
+        assert own not in voiced, voiced
+    assert "Днём, может возникнуть сомнение, стоит ли этим делиться. Внутри станет яснее." in voiced
+    assert any(t.startswith("Цифры не от машины:") for t in ws.tools())

@@ -1531,7 +1531,7 @@ class VoiceSession:
         if self._entry is None:
             if self.audio_mode == "pcm" and (self.owner or self.talk_until is not None):
                 from telepat.astro import entry_notes
-                return {"astro_now": entry_notes.no_chart_block(self.owner) + self._clock_tail()}
+                return self._with_labels({"astro_now": entry_notes.no_chart_block(self.owner) + self._clock_tail()})
             return {}
         out = {"astro_now": self._entry.live_line(owner=self.owner) + self._clock_tail()}
         block = self._entry.prompt_block(owner=self.owner, with_period=entry_notes_wants_period(transcript))
@@ -1543,6 +1543,24 @@ class VoiceSession:
             days = "\n\n".join(x for x in (days, self._entry.period_block()) if x)
         if days:
             out["astro_days"] = days
+        return self._with_labels(out)
+
+    def _with_labels(self, out: dict) -> dict:
+        """05.12 (owner: «все цифры машинные»): the brain gets the labels it writes instead of any number of the sky."""
+        if not self._turn_language().lower().startswith("ru"):
+            return out
+        from telepat.astro import machine_numbers
+        try:
+            table = self._number_labels()
+        except Exception:
+            return out
+        if self._entry is None:
+            note = ("ЦИФРЫ — ТОЛЬКО ОТ МАШИНЫ. Карты у тебя нет — ни времени по небу, ни градусов, ни домов, ни лунного "
+                    "дня, ни дат не называй, своими цифрами и словами тоже. Время сейчас — только меткой [[сейчас]] = "
+                    + table.get("сейчас", "") + ".")
+        else:
+            note = machine_numbers.label_list(table)
+        out["astro_now"] = (out.get("astro_now", "") + "\n\n" + note).strip()
         return out
 
     def _here(self) -> dict | None:
@@ -2045,9 +2063,10 @@ class VoiceSession:
                                 piece += ","          # 12.11: first words cut mid-sentence - the voice goes on
                             # 12.11 (owner's test): «Слушаю, держу курс, продолжаем.» - empty work clichés
                             # are cut out on the server; a phrase made only of them is not said at all
+                            # 05.12 (owner): «все цифры машинные» - the brain's labels get the machine's numbers,
+                            # its own numbers are cut out, before the voice
+                            piece = await self._numbers(piece, turn_id, language, " ".join(spoken_turn["planned"]))
                             phrase, buf = gpt_clean(to_spoken(piece)), buf[cut:]
-                            phrase = await self._machine_check(phrase, turn_id,     # 05.12: numbers - machine's only
-                                                               " ".join(spoken_turn["planned"]))
                             # 15.11 (owner's first booked talk): Qwen opened with «Слушаю тебя.» though its note
                             # forbids it - with a visitor such an empty opener is not said at all
                             if first and not self.owner and _EMPTY_OPENER.match(phrase or ""):
@@ -2063,10 +2082,11 @@ class VoiceSession:
                                 await phrases.put(phrase)
                                 if spoken_total >= limit and phrase.rstrip()[-1:] in ".!?…":
                                     closed = True
-                        spoken_turn["buf"] = "" if closed else to_spoken(web_lookup.strip_marks(buf))   # not yet a phrase
-                    tail = gpt_clean(to_spoken(web_lookup.strip_marks(buf)))
-                    if tail:
-                        tail = await self._machine_check(tail, turn_id, " ".join(spoken_turn["planned"]))
+                        spoken_turn["buf"] = "" if closed else to_spoken(self._numbers_quiet(     # not yet a phrase
+                            web_lookup.strip_marks(buf), language, " ".join(spoken_turn["planned"])))
+                    tail = await self._numbers(web_lookup.strip_marks(buf), turn_id, language,
+                                               " ".join(spoken_turn["planned"]))
+                    tail = gpt_clean(to_spoken(tail))
                     spoken_turn["buf"] = ""
                     if not tail and first and not closed and written.strip():
                         tail = "Договорились."     # the whole answer was clichés: one short live word instead
@@ -2228,13 +2248,13 @@ class VoiceSession:
                 self.user_id = meta["user_id"]
             if meta.get("session_id"):
                 self.session_id = meta["session_id"]
-            if fixed is None and meta.get("reply") and self._entry is not None:
-                from telepat.astro import facts_guard
-                checked, _ = facts_guard.check(meta["reply"], self._entry.machine_facts(), self._chart_minutes())
-                if checked != meta["reply"]:
+            if fixed is None and meta.get("reply"):
+                # 05.12 (owner): the board and the talk's history keep what the voice said - the machine's numbers
+                said = self._numbers_quiet(web_lookup.strip_marks(meta["reply"]), language)
+                if said != meta["reply"]:
                     orchestrator.note_checked_reply(session_id=self.session_id, user_id=self.user_id,
-                                                    language=language, written=meta["reply"], checked=checked)
-                    meta["reply"] = checked
+                                                    language=language, written=meta["reply"], checked=said)
+                    meta["reply"] = said
             await self.websocket.send_json({
                 # 12.11: the board shows the answer without the cut clichés (what the voice really says)
                 "type": "reply", "text": (meta.get("reply") if fixed is not None else
@@ -2264,34 +2284,43 @@ class VoiceSession:
             logger.warning("Spoken response failed: %s", type(exc).__name__)
             await self._send_turn_error("response", type(exc).__name__, turn_id)
 
-    def _chart_minutes(self) -> int | None:
-        """Now, by the clock of the chart's place (a time «now» is a machine's time too)."""
-        chart = self._entry
-        try:
-            tz = ZoneInfo((chart.place or {}).get("tz") or "Europe/Samara") if chart is not None else None
-        except Exception:
-            tz = None
-        if tz is None:
-            return None
-        now = datetime.now(timezone.utc).astimezone(tz)
-        return now.hour * 60 + now.minute
+    def _number_labels(self) -> dict[str, str]:
+        """05.12 (owner: «все цифры машинные»): the labels the brain writes instead of numbers, with the machine's
+        values; without a chart - only the time now (no number of a sky is said at all)."""
+        from telepat.astro import machine_numbers
+        if self._entry is not None:
+            try:
+                return self._entry.labels()
+            except Exception as exc:
+                logger.warning("Machine labels failed: %s", type(exc).__name__)
+        here = self._here() or OWNER_HOME
+        return machine_numbers.labels(None, tz=here.get("tz"))
 
-    async def _machine_check(self, phrase: str, turn_id: int, before: str = "") -> str:
-        """05.12 (owner): «всё, что касается цифр, идёт машинное». Before a phrase is voiced, every time, degree, house
-        and lunar day in it is checked against the machine's chart; what the machine does not have is replaced by its
-        own number. Whatever brain wrote it (Sonnet, Qwen, GPT)."""
-        if not phrase or self._entry is None:
-            return phrase
-        from telepat.astro import facts_guard
+    def _numbers_quiet(self, text: str, language: str, lead: str = "") -> str:
+        if not text or not (language or "ru").lower().startswith("ru"):
+            return text
+        from telepat.astro import machine_numbers
         try:
-            checked, fixes = facts_guard.check(phrase, self._entry.machine_facts(), self._chart_minutes(), before)
-        except Exception as exc:                       # the check never stops the voice
-            logger.warning("Machine check failed: %s", type(exc).__name__)
-            return phrase
-        if fixes:
-            self._trace(f"machine check #{turn_id}", "; ".join(fixes))
-            await self._send_quiet({"type": "tool", "text": "Сверка с машиной: " + "; ".join(fixes)})
-        return checked
+            return machine_numbers.render(text, self._number_labels(), lead)[0]
+        except Exception as exc:                       # never stops the voice; the text then goes without numbers
+            logger.warning("Machine numbers failed: %s", type(exc).__name__)
+            return re.sub(r"\[\[[^\]]*\]\]|\d+", "", text)
+
+    async def _numbers(self, text: str, turn_id: int, language: str, lead: str = "") -> str:
+        """The piece for the voice: the brain's labels -> the machine's numbers, its own numbers cut out (the board
+        says what was cut). Whatever brain wrote it."""
+        if not text or not (language or "ru").lower().startswith("ru"):
+            return text
+        from telepat.astro import machine_numbers
+        try:
+            said, notes = machine_numbers.render(text, self._number_labels(), lead)
+        except Exception as exc:
+            logger.warning("Machine numbers failed: %s", type(exc).__name__)
+            return re.sub(r"\[\[[^\]]*\]\]|\d+", "", text)
+        if notes:
+            self._trace(f"numbers #{turn_id}", "; ".join(notes))
+            await self._send_quiet({"type": "tool", "text": "Цифры не от машины: " + "; ".join(notes)})
+        return said
 
     async def _first_sound(self, out: asyncio.Queue, ordered_at: float, turn_id: int) -> bytes | None:
         """05.12 (owner): the first sound of a phrase whose turn it is. None (the phrase goes as text) ONLY when the

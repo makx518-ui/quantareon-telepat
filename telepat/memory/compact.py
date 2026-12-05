@@ -4,7 +4,10 @@ from typing import Any
 
 
 def _trim_text(value: Any, limit: int) -> str:
-    text = str(value or "")
+    # 05.12 (owner: «все цифры машинные»): the memory of earlier talks keeps no sky of their charts - the brain
+    # retold an old chart's times and degrees in a new talk
+    from telepat.astro.machine_numbers import scrub
+    text = scrub(str(value or ""))
     return text if len(text) <= limit else text[:limit] + "…"
 
 
