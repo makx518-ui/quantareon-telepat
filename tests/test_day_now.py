@@ -133,7 +133,9 @@ def test_a_visitor_hears_the_same_facts_in_words_without_one_number():
     words = c.labels(now, words=True)
     assert set(words) == set(c.labels(now))                            # the same labels
     assert not [v for v in words.values() if re.search(r"\d", v)]      # not a single digit
-    assert words["Луна"].startswith("в Скорпионе") and words["дом 2 с"] == "сегодня вечером"
+    assert words["Луна"].startswith("в Скорпионе") and words["дом 2 с"] == "с сегодняшнего вечера"
+    said, _ = M.render("Потом, с [[дом 2 с]], пойдут деньги.", words)
+    assert said == "Потом, с сегодняшнего вечера, пойдут деньги."          # one «с», not «с с»
 
 
 def test_the_machine_texts_the_brain_reads_show_labels_not_numbers():
