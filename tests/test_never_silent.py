@@ -356,7 +356,7 @@ def test_the_voice_says_only_the_machines_numbers(fast, monkeypatch):
              "Днём, примерно с часа до двух, может возникнуть сомнение, стоит ли этим делиться.",
              "Ближе к трём-четырём часам внутри станет яснее."]
     s, ws, _ = make(monkeypatch, lambda n, c: [(0.02, x + " ") for x in lines], lambda p: 0.1)
-    s._entry = SimpleNamespace(labels=lambda now=None: M.labels(facts, entry, "Europe/Samara", "", now),
+    s._entry = SimpleNamespace(labels=lambda now=None, words=False: M.labels(facts, entry, "Europe/Samara", "", now),
                                live_line=lambda owner=False: "", prompt_block=lambda **k: "", days=[], place={})
     asyncio.run(answer(s))
     voiced = " ".join(said(ws))

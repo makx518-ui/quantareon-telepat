@@ -9,6 +9,7 @@ import re
 
 import httpx
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from time import monotonic
 from uuid import uuid4
 
@@ -1600,14 +1601,23 @@ class VoiceSession:
         except Exception as exc:
             logger.warning("Day position failed: %s", type(exc).__name__)
         block = self._entry.prompt_block(owner=self.owner, with_period=entry_notes_wants_period(transcript))
+        from telepat.astro import entry_notes, machine_numbers
+        try:
+            table = self._number_labels()
+        except Exception:
+            table = {}
+        # 05.12 (owner: «машина даёт ему данные, он не сочиняет»): in every machine text the brain reads, the
+        # machine's times and dates are its labels - the brain copies them, the voice says the machine's numbers
         if block:
-            out["astro_notes"] = block
-        from telepat.astro import entry_notes
+            out["astro_notes"] = machine_numbers.labelize(block, table)
+        now_hhmm = datetime.now(timezone.utc).astimezone(ZoneInfo((self._entry.place or {}).get("tz") or "Europe/Samara"))
+        out["astro_now"] = machine_numbers.labelize(out["astro_now"], table).replace(
+            now_hhmm.strftime("%H:%M"), "[[сейчас]]")
         days = self._entry.days_block(transcript) if self._entry.days else ""
         if entry_notes.wants_period(transcript):          # 14.11: the 30 days only when he asks about them
             days = "\n\n".join(x for x in (days, self._entry.period_block()) if x)
         if days:
-            out["astro_days"] = days
+            out["astro_days"] = machine_numbers.labelize(days, table)
         return self._with_labels(out)
 
     def _with_labels(self, out: dict) -> dict:
@@ -2529,13 +2539,14 @@ class VoiceSession:
         """05.12 (owner: «все цифры машинные»): the labels the brain writes instead of numbers, with the machine's
         values; without a chart - only the time now (no number of a sky is said at all)."""
         from telepat.astro import machine_numbers
+        # 05.12 (owner: «посетителю без цифр, мне — точные цифры»)
         if self._entry is not None:
             try:
-                return self._entry.labels()
+                return self._entry.labels(words=not self.owner)
             except Exception as exc:
                 logger.warning("Machine labels failed: %s", type(exc).__name__)
         here = self._here() or OWNER_HOME
-        return machine_numbers.labels(None, tz=here.get("tz"))
+        return machine_numbers.labels(None, tz=here.get("tz"), words=not self.owner)
 
     def _numbers_quiet(self, text: str, language: str, lead: str = "") -> str:
         if not text or not (language or "ru").lower().startswith("ru"):

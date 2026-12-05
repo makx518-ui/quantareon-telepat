@@ -53,8 +53,12 @@ def test_the_brain_gets_this_minute_counted_by_the_server():
     now = c.moment + timedelta(minutes=10)
     block = D.brain_block(c, now)
     first = c.hours[0]
-    assert f"Идёт 1-й дом — {first['theme']}" in block and f"в {first['to']}" in block
-    assert "Лунный день: " in block and "Ближайшее новолуние: 09.12" in block
+    assert f"Идёт [[дом сейчас]] — {first['theme']}; сменится [[дом 1 до]]" in block
+    assert "Лунный день: [[лунный день]]" in block and "Ближайшее новолуние: [[новолуние]]" in block
+    assert not re.search(r"\d{1,2}:\d{2}", block)                     # the brain sees no bare time to copy
+    table = c.labels(now)
+    new = next(e for e in D.lunations(c.srok, c.moment, "Europe/Moscow") if e["kind"] == "новолуние")
+    assert table["дом 1 до"] == first["to"] and table["новолуние"].startswith(f"9 декабря в {new['at']:%H:%M}")
 
 
 def test_vlad_hears_the_machines_own_numbers():
@@ -83,7 +87,7 @@ def test_a_day_out_of_the_30_has_no_data_and_nothing_made_up():
     said = " ".join(D.readout(c, "А 20 января что?", now))
     assert said.startswith("На 20 января у машины по этой карте данных нет")
     facts = D.moment_facts(c, "А 20 января что?", now)
-    assert "У МАШИНЫ ДАННЫХ НЕТ" in facts and "ничего не придумывай" in facts
+    assert "ДАННЫХ НЕТ" in facts and "ничего не придумывай" in facts
 
 
 def test_the_week_and_the_month_are_the_machines_unfold():
@@ -100,7 +104,8 @@ def test_a_topic_gets_its_houses_hours_from_the_machine():
     now = c.moment + timedelta(minutes=10)
     facts = D.moment_facts(c, "Как у меня с работой?", now)
     six = next(h for h in c.hours if h["n"] == 6)
-    assert "Тема «работа» = 6-й дом" in facts and f"{six['from']}–{six['to']}" in facts
+    assert "Тема «работа»: [[дом 6]] — работа" in facts
+    assert c.labels(now)["дом 6"].endswith(f"с {six['from']} до {six['to']}")
 
 
 def test_the_times_of_all_30_days_are_labels_of_the_machine():
@@ -118,4 +123,24 @@ def test_a_named_time_is_found_in_the_machines_table():
     facts = D.moment_facts(c, "Что у меня в семь вечера?", now)
     at = now.astimezone(ZONE).replace(hour=19, minute=0)
     h = D.house_at(D.timeline(c.hours, c.moment, "Europe/Moscow"), at)
-    assert f"«в семь вечера» = {at:%d.%m} 19:00: идёт {h['n']}-й дом" in facts
+    assert f"«в семь вечера» (сегодня вечером): идёт [[дом {h['n']}]]" in facts
+
+
+def test_a_visitor_hears_the_same_facts_in_words_without_one_number():
+    # 05.12 (owner): «пользователю без цифр, но механика должна быть»
+    c = chart()
+    now = c.moment + timedelta(minutes=10)
+    words = c.labels(now, words=True)
+    assert set(words) == set(c.labels(now))                            # the same labels
+    assert not [v for v in words.values() if re.search(r"\d", v)]      # not a single digit
+    assert words["Луна"].startswith("в Скорпионе") and words["дом 2 с"] == "сегодня вечером"
+
+
+def test_the_machine_texts_the_brain_reads_show_labels_not_numbers():
+    c = chart()
+    table = c.labels(c.moment + timedelta(minutes=10))
+    card = next(d for d in c.days if d["den"].startswith("20 декабря"))
+    text = M.labelize(card["tekst"], table)
+    assert "[[час 01:55]]" in text or "[[час " in text
+    left = re.sub(r"\[\[[^\]]*\]\]", "", text).replace("24:00", "")     # «–24:00» is the end of the day
+    assert not re.search(r"\d{2}:\d{2}", left)

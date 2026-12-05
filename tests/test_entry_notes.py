@@ -287,7 +287,8 @@ def test_his_day_by_houses_and_the_house_now():
     c = E.EntryChart(datetime(2026, 11, 14, 3, 51, tzinfo=timezone.utc), PLACE)
     c.hours = E.house_hours(HOURS_POLKA)
     assert [h["n"] for h in c.hours] == [1, 8, 9, 10] and c.hours[3]["next_day"]
-    assert "дом  9 · 20:49–01:08 · около девяти вечера — около часа ночи · дальний путь" in c.hours_table()
+    # 05.12 (owner: «машина даёт данные, он не сочиняет»): the hours are labels, the brain sees the part of the day
+    assert "[[дом 9]] · вечером · дальний путь" in c.hours_table() and "20:49" not in c.hours_table()
     at = lambda iso: c.house_now(datetime.fromisoformat(iso))
     assert "идёт 1-й дом" in at("2026-11-14T04:30:00+00:00")          # 08:30 Izhevsk
     assert "идёт 9-й дом" in at("2026-11-14T20:30:00+00:00")          # 00:30 - over midnight

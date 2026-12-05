@@ -301,10 +301,14 @@ class EntryChart:
             self._facts_cache, self._facts_key = base, key
         return self._facts_cache
 
-    def labels(self, now: datetime | None = None) -> dict[str, str]:
-        """The labels the brain writes instead of numbers, with the machine's values (machine_numbers)."""
-        from telepat.astro import machine_numbers
-        return machine_numbers.labels(self.machine_facts(), self.moment, self.place.get("tz"), self.lunar_day_till, now)
+    def labels(self, now: datetime | None = None, words: bool = False) -> dict[str, str]:
+        """The labels the brain writes instead of numbers, with the machine's values (machine_numbers); words=True -
+        for a visitor: the same facts in words, without numbers."""
+        from telepat.astro import day_now, machine_numbers
+        tz = self.place.get("tz") or "Europe/Samara"
+        when = (now or datetime.now(timezone.utc)).astimezone(ZoneInfo(tz))
+        return machine_numbers.labels(self.machine_facts(), self.moment, tz, self.lunar_day_till, now, words=words,
+                                      events=day_now.events_ahead(self, when))
 
     # ── the knowledge given to the avatar on every turn
     def prompt_block(self, owner: bool = False, with_period: bool = True) -> str:
@@ -325,11 +329,13 @@ class EntryChart:
 
     # ── 14.11 (owner): «чтобы он сразу ориентировался по времени, какие дома в какие часы идут»
     def hours_table(self) -> str:
-        rows = [f"дом {h['n']:>2} · {h['from']}–{h['to']}{' (уже завтра)' if h['next_day'] else ''} · "
-                f"{time_words(h['from'])} — {time_words(h['to'])} · {h['theme']}" for h in self.hours]
+        # 05.12 (owner: «машина даёт данные, он не сочиняет»): the hours are labels - the voice says the machine's own
+        from telepat.astro.machine_numbers import _part
+        rows = [f"[[дом {h['n']}]] · {'завтра ' if h['next_day'] else ''}{_part(h['from'])} · {h['theme']}"
+                for h in self.hours]
         return ("ЕГО СУТКИ ПО ДОМАМ (машина, по его часам; это точнее, чем «Сегодня по часам» в заметках; время и номер "
-                "дома вслух — только меткой [[дом N]], [[дом N с]], [[дом N до]], [[дом сейчас]]; своими цифрами и "
-                "словами не называй):\n"
+                "дома вслух — только меткой [[дом N]], [[дом N с]], [[дом N до]], [[дом сейчас]]; их точные значения — "
+                "в списке меток; своими цифрами и словами не называй):\n"
                 + "\n".join(rows))
 
     def house_now(self, now: datetime | None = None) -> str:

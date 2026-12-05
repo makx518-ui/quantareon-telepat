@@ -106,3 +106,18 @@ def test_the_talks_stay_in_memory_only_the_old_day_goes():
 def test_a_year_is_not_a_number_of_the_chart():
     line = "Ты говорил, что в 2027 году у тебя большой переход."
     assert M.render(line, TABLE) == (line, [])
+
+
+def test_he_never_says_the_machine():
+    # 05.12 (owner: «чтобы он не говорил: машина это мне дала»)
+    said, notes = M.render("Машина посчитала карту на [[вход]]. Ты сегодня в фокусе на себе.", TABLE)
+    assert said == "Ты сегодня в фокусе на себе." and "машину" in notes[0]
+    said, _ = M.render("По машине выходит так. Главное — не спеши.", TABLE)
+    assert said == "Главное — не спеши."
+    line = "Ты говорил, что купил машину и устал за рулём."
+    assert M.render(line, TABLE)[0] == line                             # a car is a car
+
+
+def test_the_memory_keeps_his_home_drops_the_house_of_the_old_day():
+    old = "Влад переезжает в новый дом в январе. Первый дом до восьми вечера. Дом корня пятый, Луна в нём."
+    assert M.scrub(old) == "Влад переезжает в новый дом в январе."

@@ -109,39 +109,50 @@ def lunations(srok: str, entry: datetime, tz: str | None) -> list[dict]:
 
 
 # ── every turn: the brain's ready facts of this minute
+def part_word(dt: datetime) -> str:
+    return {"ночь": "ночью", "утро": "утром", "день": "днём", "вечер": "вечером", "поздний вечер": "поздно вечером"}[
+        part_of_day(dt)]
+
+
+def events_ahead(chart, now: datetime) -> list[dict]:
+    """The next new and full Moon of the chart's 30 days (one of each)."""
+    tz = (chart.place or {}).get("tz") or "Europe/Samara"
+    out, kinds = [], set()
+    for e in lunations(chart.srok, chart.moment, tz):
+        if e["at"] >= now and e["kind"] not in kinds:
+            kinds.add(e["kind"])
+            out.append(e)
+    return out
+
+
 def brain_block(chart, now: datetime | None = None) -> str:
-    """What the brain knows of his day right now - counted by the server from the machine's table."""
+    """What the brain knows of his day right now - counted from the machine's table; every number is a label (the
+    voice says the machine's value in its place), so the brain has nothing to count and nothing to make up."""
     tz = (chart.place or {}).get("tz") or "Europe/Samara"
     zone = ZoneInfo(tz)
     now = (now or datetime.now(timezone.utc)).astimezone(zone)
     line = timeline(chart.hours, chart.moment, tz)
     if not line:
         return ""
-    rows = [f"ПОЛОЖЕНИЕ СЕЙЧАС — посчитано сервером по машинной таблице на эту минуту. Сам время не считай и не "
-            f"сравнивай: всё, что про часы, дома и Луну, бери только отсюда. Сейчас у него {now:%H:%M} "
-            f"({part_of_day(now)}, {_WD[now.weekday()]} {now.day} {_MONTHS[now.month - 1]})."]
+    rows = [f"ПОЛОЖЕНИЕ СЕЙЧАС — посчитано на эту минуту. Сам время не считай и не сравнивай: всё про часы, дома и "
+            f"Луну бери только отсюда, числа вслух — только метками. Сейчас у него [[сейчас]] ({part_of_day(now)}, "
+            f"{_WD[now.weekday()]})."]
     cur = house_at(line, now)
     if cur is None:
         rows.append("Сутки этой карты (от входа) уже прошли — о часах его дня по ней не говори.")
     else:
-        rows.append(f"Идёт {cur['n']}-й дом — {cur['theme']}; он идёт с {cur['start']:%H:%M}, сменится через "
-                    f"{_left(int((cur['end'] - now).total_seconds() // 60))}, в {cur['end']:%H:%M} "
-                    f"({when_words(cur['end'], now)}).")
+        rows.append(f"Идёт [[дом сейчас]] — {cur['theme']}; сменится [[дом {cur['n']} до]], "
+                    f"{when_words(cur['end'], now)}.")
         nxt = [h for h in line if h["start"] >= cur["end"]]
         if nxt:
             rows.append("Дальше по его суткам: " + "; ".join(
-                f"{h['start']:%H:%M}–{h['end']:%H:%M} {h['n']}-й дом ({h['theme']}) — {when_words(h['start'], now)}"
-                for h in nxt) + f". Сутки карты кончаются {when_words(line[-1]['end'], now)} ({line[-1]['end']:%H:%M}).")
-    lunar = lunar_words(chart, now)
-    if lunar:
-        rows.append(lunar)
-    events = [e for e in lunations(chart.srok, chart.moment, tz) if e["at"] >= now][:2]
-    for e in events:
-        days = (e["at"].date() - now.date()).days
-        rows.append(f"Ближайшее {e['kind']}: {e['at']:%d.%m} в {e['at']:%H:%M} — через {days} дн., "
-                    f"{when_words(e['at'], now)}; Луна в {e['sign']}, {e['house']}-й дом корня ({e['theme']}).")
-    rows.append("Говори это смыслом и частями суток («сейчас», «ближе к вечеру», «ночью», «завтра утром»); цифры "
-                "вслух — только меткой (см. «ЦИФРЫ — ТОЛЬКО ОТ МАШИНЫ»).")
+                f"[[дом {h['n']}]] — {h['theme']} — {when_words(h['start'], now)}" for h in nxt)
+                + f". Сутки карты кончаются {when_words(line[-1]['end'], now)}.")
+    if chart.lunar_day:
+        rows.append("Лунный день: [[лунный день]].")
+    for e in events_ahead(chart, now):
+        rows.append(f"Ближайшее {e['kind']}: [[{e['kind']}]] — {when_words(e['at'], now)}: {e['theme']}.")
+    rows.append("Говори это смыслом и частями суток («сейчас», «ближе к вечеру», «ночью», «завтра утром»).")
     return "\n".join(rows)
 
 
@@ -224,7 +235,7 @@ def asked_moments(text: str, now: datetime) -> list[tuple[str, datetime, datetim
 
 
 def moment_facts(chart, text: str, now: datetime | None = None) -> str:
-    """For the brain: the machine's answer for every moment he named in these words."""
+    """For the brain: every moment he named, found in the machine's table - with labels for the numbers."""
     tz = (chart.place or {}).get("tz") or "Europe/Samara"
     now = (now or datetime.now(timezone.utc)).astimezone(ZoneInfo(tz))
     line = timeline(chart.hours, chart.moment, tz)
@@ -232,35 +243,33 @@ def moment_facts(chart, text: str, now: datetime | None = None) -> str:
     for said, at, end in asked_moments(text, now):
         if end is None:
             h = house_at(line, at)
-            rows.append(f"«{said}» = {at:%d.%m %H:%M}: " + (
-                f"идёт {h['n']}-й дом ({h['theme']}), с {h['start']:%H:%M} до {h['end']:%H:%M}." if h else
+            rows.append(f"«{said}» ({when_words(at, now)}): " + (
+                f"идёт [[дом {h['n']}]] — {h['theme']}." if h else
                 "вне суток этой карты — по ней об этом времени не говори."))
         else:
             inside = [h for h in line if h["start"] < end and h["end"] > at]
             if inside:
-                rows.append(f"«{said}» = {at:%d.%m %H:%M}–{end:%H:%M}: " + "; ".join(
-                    f"{max(h['start'], at):%H:%M}–{min(h['end'], end):%H:%M} {h['n']}-й дом ({h['theme']})"
-                    for h in inside) + ".")
-            else:
-                day = [e for e in lunations(chart.srok, chart.moment, tz) if e["at"].date() == at.date()]
-                rows.append(f"«{said}» = {at:%d.%m}: " + ("; ".join(
-                    f"{e['kind']} в {e['at']:%H:%M}, Луна в {e['sign']}, {e['house']}-й дом корня ({e['theme']})"
-                    for e in day) if day else "вне суток этой карты; по дням — только из перспективы на 30 дней") + ".")
+                rows.append(f"«{said}»: " + "; ".join(f"[[дом {h['n']}]] — {h['theme']}" for h in inside) + ".")
     from telepat.astro.entry_notes import asked_dates
     first, last = span_of(chart, tz)
+    lunar = lunations(chart.srok, chart.moment, tz)
     for d in asked_dates(text, now.date()):
         if d < first or d > last:
-            rows.append(f"{d.day} {_MONTHS[d.month - 1]}: У МАШИНЫ ДАННЫХ НЕТ — по дням карта видит от входа "
-                        f"{first.day} {_MONTHS[first.month - 1]} до {last.day} {_MONTHS[last.month - 1]}. Скажи это прямо и "
-                        "предложи посмотреть этот месяц; про этот день ничего не придумывай.")
+            rows.append(f"{d.day} {_MONTHS[d.month - 1]}: ДАННЫХ НЕТ — по дням карта видит с {first.day} "
+                        f"{_MONTHS[first.month - 1]} по {last.day} {_MONTHS[last.month - 1]}. Скажи это прямо своими "
+                        "словами («на месяц вперёд от твоего входа вижу точно») и предложи посмотреть этот месяц; про "
+                        "этот день ничего не придумывай.")
+        else:
+            for e in lunar:
+                if e["at"].date() == d:
+                    rows.append(f"{d.day} {_MONTHS[d.month - 1]}: [[{e['kind']}]].")
     for name, hs in topic_hours(chart, text, now):
-        rows.append(f"Тема «{name}» = " + "; ".join(
-            f"{h['n']}-й дом ({h['theme']}) {when_words(h['start'], now)}, {h['start']:%H:%M}–{h['end']:%H:%M}"
-            for h in hs) + ". Смысл — из раздела 12 заметок; время окна — только это.")
+        rows.append(f"Тема «{name}»: " + "; ".join(
+            f"[[дом {h['n']}]] — {h['theme']} — {when_words(h['start'], now)}" for h in hs)
+            + ". Смысл — из раздела 12 заметок; время окна — только эти метки.")
     if not rows:
         return ""
-    return ("ОН НАЗВАЛ МОМЕНТ — МАШИНА НАШЛА ЕГО В СВОЕЙ ТАБЛИЦЕ (это и есть ответ; сам не пересчитывай):\n"
-            + "\n".join(rows))
+    return "ОН НАЗВАЛ МОМЕНТ — ВОТ ОТВЕТ ИЗ РАСЧЁТА (сам не пересчитывай):\n" + "\n".join(rows)
 
 
 _ASK_NUMBERS = re.compile(r"цифр|числ[аом]|точн\w*\s+(?:врем|час|данн|цифр|дат|градус)|во сколько|в какое время|"
