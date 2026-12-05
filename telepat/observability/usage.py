@@ -195,6 +195,11 @@ class UsageRegistry:
             item.models[model] += 1
             item.updated_at = self._clock()
 
+            try:                                   # 05.12 (owner): the cost of a live talk on his board
+                from telepat.observability import talk_cost
+                talk_cost.note_tokens(session_id, model, usage)
+            except Exception:
+                pass
             cost = self._cost(model=model, usage=usage)
             if cost is None:
                 item.unpriced_calls += 1

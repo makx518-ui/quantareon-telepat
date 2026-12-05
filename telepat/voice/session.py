@@ -426,6 +426,7 @@ class VoiceSession:
         self._thought_from = 0.0       # when this thought of his began (his first speech of it)
         self._voice_cues = ""
         self._psy_notes = ""
+        self._cost = None                      # 05.12 (owner): the talk's cost on his board (talk_cost.TalkCost)
         self._psy_task: asyncio.Task | None = None
         self._holding = False          # 24.11: the chart's first sections are not written yet - his words wait
         self._day_waiting = False      # 29.11: he asked about his day before the chart was read - told when ready
@@ -791,6 +792,10 @@ class VoiceSession:
                 self._weather_task = asyncio.create_task(know_weather())
             # 24.11: the wait for the chart runs aside - the browser's messages (his microphone) keep flowing
             self._opening_task = asyncio.create_task(self._open_after_chart(text))
+            if self.owner and getattr(self, "_cost", None) is None:     # 05.12: the cost of the talk on his board
+                from telepat.observability.talk_cost import TalkCost
+                self._cost = TalkCost(self.session_id or "")
+                asyncio.create_task(self._cost.begin())
             idle = getattr(self, "_idle_task", None)
             if idle is None or idle.done():
                 self._idle_task = asyncio.create_task(self._ask_when_quiet())
@@ -1338,8 +1343,27 @@ class VoiceSession:
         self._his_texts.append(text)
         self._dialog.append(("он", text))
         self._voice_cues = voice_cues(text, seconds, self._his_texts)
-        if self.audio_mode == "pcm" and len(self._his_texts) % PSY_EVERY == 0 and (
-                self._psy_task is None or self._psy_task.done()):
+        if self.audio_mode != "pcm":
+            return
+        # 05.12 (owner): «пустой разговор он не комментирует, а серьёзные психологические моменты освещает» - the
+        # background psychologist wakes on feelings, his life, a story about himself, a long reply; «да», «понял» and
+        # questions about the chart are skipped. A safety: four skipped replies with enough said - read anyway.
+        from telepat.psychology.supervisor import worth_reading
+        last_said = next((x for who, x in reversed(self._dialog[:-1]) if who != "он"), "")
+        worth, why = worth_reading(text, last_said)
+        self._psy_skipped = getattr(self, "_psy_skipped", [])
+        if not worth:
+            self._psy_skipped.append(text)
+            said = sum(len(x.split()) for x in self._psy_skipped)
+            if len(self._psy_skipped) >= 4 and said >= 25:
+                worth, why = True, f"{len(self._psy_skipped)} реплик без разбора подряд"
+        if not worth:
+            if self.owner:
+                asyncio.create_task(self._send_quiet({"type": "tool", "text": f"Психолог в фоне: пропуск — {why}"}))
+            return
+        self._psy_skipped = []
+        if self._psy_task is None or self._psy_task.done():
+            self._psy_why = why
             self._psy_task = asyncio.create_task(self._psy_read())
 
     async def _psy_read(self) -> None:
@@ -1357,7 +1381,7 @@ class VoiceSession:
             self._trace("psychologist notes", notes)
         if self.owner:                         # 24.11: the board shows how fast the notes come
             await self._send_quiet({"type": "tool", "text": (
-                f"Психолог в фоне пересмотрел разговор за {took:.0f} сек" if notes else
+                f"Психолог в фоне пересмотрел разговор за {took:.0f} сек ({getattr(self, '_psy_why', '')})" if notes else
                 f"Психолог в фоне не ответил ({took:.0f} сек)").replace(".", ",")})
 
     def _remember_interruption(self) -> None:
@@ -1534,6 +1558,15 @@ class VoiceSession:
                 return self._with_labels({"astro_now": entry_notes.no_chart_block(self.owner) + self._clock_tail()})
             return {}
         out = {"astro_now": self._entry.live_line(owner=self.owner) + self._clock_tail()}
+        # 05.12 (owner): «опора — только машинная»: this minute of his day and every moment he named, found by the
+        # server in the machine's table (the brain counts nothing itself)
+        try:
+            from telepat.astro import day_now
+            ready = [x for x in (day_now.brain_block(self._entry), day_now.moment_facts(self._entry, transcript)) if x]
+            if ready:
+                out["astro_now"] += "\n\n" + "\n\n".join(ready)
+        except Exception as exc:
+            logger.warning("Day position failed: %s", type(exc).__name__)
         block = self._entry.prompt_block(owner=self.owner, with_period=entry_notes_wants_period(transcript))
         if block:
             out["astro_notes"] = block
@@ -2005,6 +2038,22 @@ class VoiceSession:
                 # 22.11 (owner's launch log): the board's watchdog names the stage an answer is stuck on
                 await self._send_quiet({"type": "stage", "turn_id": turn_id, "stage": "think",
                                         "brain": route.brain if route else ""})
+                # 05.12 (owner): Влад asked about exact numbers - the machine's own sentences are said first, in the
+                # same voice; the brain then adds only the sense
+                machine_said = ""
+                lines = self._machine_readout(transcript) if not proactive else []
+                if lines:
+                    machine_said = " ".join(lines)
+                    meta["machine_said"] = machine_said
+                    self._trace(f"machine said #{turn_id}", machine_said)
+                    await self._send_quiet({"type": "tool", "text": "Цифры говорит машина: " + machine_said[:200]})
+                    for line in lines:
+                        spoken_turn["planned"].append(line)
+                        await phrases.put(line)
+                    timings["first_phrase_ms"] = round((monotonic() - heard_at) * 1000)
+                    await self._send_quiet({"type": "stage", "turn_id": turn_id, "stage": "phrase",
+                                            "ms": timings["first_phrase_ms"]})
+                    first = False
                 # 05.12 (owner): where an answer waits is written on the board - the brain race and the queue
                 meta["on_event"] = lambda text, _t=turn_id: (asyncio.get_event_loop().create_task(
                     self._send_quiet({"type": "tool", "text": text})) if _t == self._active_turn_id else None)
@@ -2022,6 +2071,7 @@ class VoiceSession:
                                           **self._entry_meta(transcript),
                                           **({"voice_cues": self._voice_cues} if self._voice_cues else {}),
                                           **({"psy_notes": self._psy_notes} if self._psy_notes else {}),
+                                          **({"machine_said": machine_said} if machine_said else {}),
                                           **({"proactive": True} if proactive else {}),
                                           **({"day_ready": True} if day_ready else {}),
                                           **({"itog": self.talk_minutes or True} if self._itog else {})}),
@@ -2251,10 +2301,14 @@ class VoiceSession:
             if fixed is None and meta.get("reply"):
                 # 05.12 (owner): the board and the talk's history keep what the voice said - the machine's numbers
                 said = self._numbers_quiet(web_lookup.strip_marks(meta["reply"]), language)
+                if meta.get("machine_said"):
+                    said = meta["machine_said"] + " " + said
                 if said != meta["reply"]:
                     orchestrator.note_checked_reply(session_id=self.session_id, user_id=self.user_id,
                                                     language=language, written=meta["reply"], checked=said)
                     meta["reply"] = said
+            if self.owner and getattr(self, "_cost", None) is not None:
+                asyncio.create_task(self._tell_cost())
             await self.websocket.send_json({
                 # 12.11: the board shows the answer without the cut clichés (what the voice really says)
                 "type": "reply", "text": (meta.get("reply") if fixed is not None else
@@ -2283,6 +2337,32 @@ class VoiceSession:
         except Exception as exc:
             logger.warning("Spoken response failed: %s", type(exc).__name__)
             await self._send_turn_error("response", type(exc).__name__, turn_id)
+
+    async def _tell_cost(self) -> None:
+        """05.12 (owner): after each answer - what the talk has cost so far and what 10 minutes would cost."""
+        try:
+            await asyncio.sleep(1.5)                      # OpenRouter counts the answer's dollars a moment later
+            self._cost.session_id = self.session_id or self._cost.session_id
+            await self._cost.refresh()
+            if self._entry is not None and getattr(self._entry, "cost", None):
+                self._cost.chart_usd = float(self._entry.cost or 0)
+            await self._send_quiet({"type": "tool", "text": self._cost.line()})
+        except Exception as exc:
+            logger.warning("Talk cost failed: %s", type(exc).__name__)
+
+    def _machine_readout(self, transcript: str) -> list[str]:
+        """05.12 (owner): «мне точные цифры для сверки» - Влад asked about the hours, the houses, the ascendant, the
+        Moon, the lunar day or a moment: the machine's sentences to say first. A visitor hears no numbers (none)."""
+        if not self.owner or self._entry is None or getattr(self._entry, "state", "") != "ready" or not transcript:
+            return []
+        if not self._turn_language().lower().startswith("ru"):
+            return []
+        try:
+            from telepat.astro import day_now
+            return day_now.readout(self._entry, transcript)
+        except Exception as exc:
+            logger.warning("Machine readout failed: %s", type(exc).__name__)
+            return []
 
     def _number_labels(self) -> dict[str, str]:
         """05.12 (owner: «все цифры машинные»): the labels the brain writes instead of numbers, with the machine's
@@ -2378,6 +2458,8 @@ class VoiceSession:
         again)."""
         if self._http is None:
             self._http = httpx.AsyncClient(timeout=45.0)
+        if getattr(self, "_cost", None) is not None:
+            self._cost.said(phrase)
         async for chunk in yandex_tts.stream_lpcm(phrase, language=language, sample_rate_hertz=PCM_SAMPLE_RATE,
                                                   client=self._http):
             await out.put(chunk)

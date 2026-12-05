@@ -289,14 +289,16 @@ class EntryChart:
     def machine_facts(self) -> dict:
         """05.12 (owner: «все цифры машинные»): the machine's numbers of this chart, from the machine's text only; an
         older chart (kept before the facts were) - from the machine's hours, lunar day, ascendant and 30 days."""
-        if self.facts and self.facts.get("bodies"):
-            return self.facts
         from telepat.astro import machine_numbers
-        key = (len(self.srok or ""), len(self.hours or []))
+        key = (len(self.srok or ""), len(self.hours or []), len(self.days or []), bool(self.facts))
         if getattr(self, "_facts_key", None) != key:
-            self._facts_cache = machine_numbers.machine_facts("", self.hours, self.lunar_day, (self.srok,),
-                                                              asc=self.asc)
-            self._facts_key = key
+            texts = (self.srok, *[d.get("tekst", "") for d in self.days or []])
+            base = machine_numbers.machine_facts("", self.hours, self.lunar_day, texts, asc=self.asc)
+            if self.facts and self.facts.get("bodies"):   # the positions read from the machine's shelf
+                base = {**base, "bodies": {**base["bodies"], **self.facts["bodies"]},
+                        "times": sorted(set(base["times"]) | set(self.facts.get("times") or [])),
+                        "dates": sorted(set(base["dates"]) | set(self.facts.get("dates") or []))}
+            self._facts_cache, self._facts_key = base, key
         return self._facts_cache
 
     def labels(self, now: datetime | None = None) -> dict[str, str]:
@@ -439,7 +441,7 @@ class EntryChart:
             self.srok_read = data.get("srok_chtenie") or ""
             from telepat.astro import machine_numbers
             polka = data.get("polka", "")
-            day_texts = tuple(d.get("tekst", "") for d in self.days[:3]) + (self.srok,)
+            day_texts = tuple(d.get("tekst", "") for d in self.days) + (self.srok,)
             self.facts = machine_numbers.machine_facts(polka, self.hours, self.lunar_day, day_texts, asc=self.asc)
             await notify(f"Карта входа посчитана: асцендент {self.asc}")
             self.state = "reading"
@@ -959,7 +961,7 @@ async def press_chart(who: str) -> EntryChart | None:
 _MONTHS = {"январ": 1, "феврал": 2, "март": 3, "апрел": 4, "ма": 5, "июн": 6, "июл": 7, "август": 8,
            "сентябр": 9, "октябр": 10, "ноябр": 11, "декабр": 12}
 _WEEKDAYS = {"понедельник": 0, "вторник": 1, "сред": 2, "четверг": 3, "пятниц": 4, "суббот": 5, "воскресень": 6}
-_DAY_RU = re.compile(r"(\d{1,2})\s+(январ\w*|феврал\w*|март\w*|апрел\w*|ма[йя]\w*|июн\w*|июл\w*|август\w*|"
+_DAY_RU = re.compile(r"(\d{1,2})(?:-?(?:го|е|ое))?\s+(январ\w*|феврал\w*|март\w*|апрел\w*|ма[йя]\w*|июн\w*|июл\w*|август\w*|"
                      r"сентябр\w*|октябр\w*|ноябр\w*|декабр\w*)")
 _MONTH_NAMES = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября",
                 "октября", "ноября", "декабря"]
@@ -973,6 +975,19 @@ def _day_date(day: dict) -> date | None:
 
 
 def pick_days(text: str, days: list[dict], today: date, limit: int = 7) -> list[dict]:
+    seen, out = set(), []
+    by_date = {d: day for day in days if (d := _day_date(day))}
+    for w in asked_dates(text, today):                  # in the order of the calendar
+        if w in by_date and w not in seen:
+            seen.add(w)
+            out.append(by_date[w])
+        if len(out) >= limit:
+            break
+    return out
+
+
+def asked_dates(text: str, today: date) -> list[date]:
+    """05.12: the days he named («20 декабря», «в пятницу», «завтра», «на неделе»), in the order of the calendar."""
     t = (text or "").lower().replace("ё", "е")
     wanted: list[date] = []
     if "послезавтра" in t:
@@ -998,15 +1013,7 @@ def pick_days(text: str, days: list[dict], today: date, limit: int = 7) -> list[
             wanted.append(date(year, month, int(m.group(1))))
         except ValueError:
             pass
-    seen, out = set(), []
-    by_date = {d: day for day in days if (d := _day_date(day))}
-    for w in sorted(set(wanted)):                       # in the order of the calendar
-        if w in by_date and w not in seen:
-            seen.add(w)
-            out.append(by_date[w])
-        if len(out) >= limit:
-            break
-    return out
+    return sorted(set(wanted))
 
 
 def _with_weekday_title(text: str, day: dict) -> str:
