@@ -32,6 +32,7 @@ from .tts_router import tts_router
 from .yandex_tts import yandex_tts
 
 PCM_SAMPLE_RATE = 24000
+RESUME_WORD = os.getenv("TELEPAT_RESUME_WORD", "Продолжаю.")   # 05.12 (owner): said before the rest
 # 22.11 (owner's log): Sonnet's first phrase was ready in 1.2 s, but Yandex gave no voice for 24 s (the kept-open
 # connection hung) - the avatar stood silent. The first piece of voice is waited this long, then asked again
 # on a fresh connection.
@@ -1006,9 +1007,11 @@ class VoiceSession:
             self._trace(f"answer #{self._turn_counter} (quiet {quiet:.0f}s after the stop: goes on)", cut["unsaid"])
             await self._send_quiet({"type": "tool", "text": f"Тишина {quiet:.0f} сек после остановки — "
                                                             "договаривает с того места"})
+            # 05.12 (owner): «через 5 секунд он говорит слово "продолжаю" и продолжает с того момента, где был обрыв
+            # по смыслу» - the rest starts at the beginning of the sentence that was cut (_unsaid_part)
             self._response_task = asyncio.create_task(self._respond_streaming(
                 "", turn_language=self._turn_language(), turn_id=self._turn_counter, heard_at=now,
-                fixed=cut["unsaid"]))
+                fixed=RESUME_WORD + " " + cut["unsaid"]))
             return
 
     async def _tell_found_when_quiet(self) -> None:
