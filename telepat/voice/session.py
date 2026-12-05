@@ -1621,6 +1621,13 @@ class VoiceSession:
         return self._with_labels(out)
 
     def _with_labels(self, out: dict) -> dict:
+        note = getattr(self, "_retry_note", "")
+        if note:                                          # 05.12: the answer again - once
+            self._retry_note = ""
+            out["astro_now"] = (out.get("astro_now", "") + "\n\n" + note).strip()
+        return self._with_labels_list(out)
+
+    def _with_labels_list(self, out: dict) -> dict:
         """05.12 (owner: «все цифры машинные»): the brain gets the labels it writes instead of any number of the sky."""
         if not self._turn_language().lower().startswith("ru"):
             return out
@@ -2185,7 +2192,12 @@ class VoiceSession:
                     tail = gpt_clean(to_spoken(tail))
                     spoken_turn["buf"] = ""
                     if not tail and first and not closed and written.strip():
-                        tail = "Договорились."     # the whole answer was clichés: one short live word instead
+                        if getattr(self, "_cut_turn", None) == turn_id:
+                            # 05.12: the whole answer was the brain's own numbers or «машина» - nothing true to say;
+                            # it answers again (once), reminded how numbers are said
+                            meta["cut_all"] = True
+                        else:
+                            tail = "Договорились."     # the whole answer was clichés: one short live word instead
                     if tail and not closed:
                         for piece in _voice_pieces(tail):
                             spoken_turn["planned"].append(piece)
@@ -2429,6 +2441,15 @@ class VoiceSession:
                 full = gpt_clean(to_spoken(meta.get("reply") or "")) or to_spoken(meta.get("reply") or "")
                 self._last_said = said or full
                 self._trace(f"said #{turn_id}", said or full)
+                if (meta.get("cut_all") and fixed is None and not proactive and turn_id == self._active_turn_id
+                        and not self._closed and getattr(self, "_retry_of", None) != transcript):
+                    self._retry_of = transcript
+                    self._retry_note = ("ТВОЙ ПРОШЛЫЙ ОТВЕТ НА ЭТОТ ВОПРОС НЕ ПРОЗВУЧАЛ: в нём были числа не метками "
+                                        "или слово «машина». Ответь на тот же вопрос снова: каждое число — только меткой "
+                                        "из списка, слово «машина» не говори.")
+                    await self._send_quiet({"type": "tool", "text": "Ответ целиком вырезан (свои числа) — мозг "
+                                                                    "отвечает заново, с метками"})
+                    asyncio.create_task(self._answer_again(transcript, language, turn_id, asyncio.current_task()))
                 if said or full:
                     self._dialog.append(("ты", said or full))
                 # 13.11 (owner's board): weather and time were at hand, but he said only «Сейчас гляну»
@@ -2513,6 +2534,18 @@ class VoiceSession:
         except Exception as exc:
             logger.warning("Talk cost failed: %s", type(exc).__name__)
 
+    async def _answer_again(self, transcript: str, language: str, turn_id: int, task) -> None:
+        """05.12: the whole answer was cut (the brain's own numbers) - once this turn has finished its bookkeeping, the
+        same question is answered again, reminded how numbers are said. Nothing new from him in between."""
+        if task is not None:
+            await asyncio.gather(task, return_exceptions=True)
+        if self._closed or self._active_turn_id != turn_id:
+            return
+        self._turn_counter += 1
+        self._active_turn_id = self._turn_counter
+        self._response_task = asyncio.create_task(self._respond_streaming(
+            transcript, turn_language=language, turn_id=self._turn_counter, heard_at=monotonic()))
+
     def _machine_readout(self, transcript: str) -> list[str]:
         """05.12 (owner): «мне точные цифры для сверки» - Влад asked about the hours, the houses, the ascendant, the
         Moon, the lunar day or a moment: the machine's sentences to say first. A visitor hears no numbers (none)."""
@@ -2570,6 +2603,7 @@ class VoiceSession:
             logger.warning("Machine numbers failed: %s", type(exc).__name__)
             return re.sub(r"\[\[[^\]]*\]\]|\d+", "", text)
         if notes:
+            self._cut_turn = turn_id
             self._trace(f"numbers #{turn_id}", "; ".join(notes))
             await self._send_quiet({"type": "tool", "text": "Цифры не от машины: " + "; ".join(notes)})
         return said

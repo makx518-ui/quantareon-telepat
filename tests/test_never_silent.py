@@ -420,3 +420,29 @@ def test_the_machine_speaks_only_when_he_asks_for_numbers():
     assert not asks_numbers("Остаток суток вот с этой минуты и до 12 ночи, как будет расклад")
     assert not asks_numbers("Не надо всё это. Просто события, а по смыслу")
     assert asks_numbers("Назови точное время домов") and asks_numbers("Во сколько сменится дом?")
+
+
+def test_an_answer_cut_whole_is_answered_again_with_labels(fast, monkeypatch):
+    # 05.12 (critic): the brain wrote only its own numbers - everything was cut; not «Договорились.», but once more
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).parent))
+    import test_day_now as T
+    c = T.chart()
+    answers = {1: [(0.01, "Машина посчитала карту на девятнадцать ноль ноль. ")],
+               2: [(0.01, "Карта на [[вход]], сейчас идёт [[дом сейчас]]. ")]}
+    s, ws, calls = make(monkeypatch, lambda n, ctx: answers.get(n, []), lambda p: 0.05)
+    s._entry = c
+
+    async def run():
+        await answer(s, text="На какое время карта?")
+        for _ in range(100):
+            if calls["n"] >= 2 and s._response_task.done():
+                break
+            await asyncio.sleep(0.05)
+    asyncio.run(run())
+    voiced = said(ws)
+    assert calls["n"] == 2 and "Договорились." not in voiced
+    entry = c.moment.astimezone(T.ZONE).strftime("%H:%M")
+    assert voiced and voiced[0].startswith(f"Карта на {entry}, сейчас идёт") and "машин" not in " ".join(voiced).lower()
+    assert any("отвечает заново" in t for t in ws.tools())

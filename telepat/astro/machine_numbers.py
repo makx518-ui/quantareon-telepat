@@ -126,6 +126,7 @@ _SIGN_WORD = (r"(?:Овн[еау]|Овен|Тельц[еау]|Телец|Бли�
 
 # what the brain may not say itself; each pattern is cut out with the preposition before it
 _OWN_NUMBERS = [
+    re.compile(rf"(?:\b{_PREP}\s+)?\b(?:{_NUMBER}|\d{{1,2}})(?:-?(?:го|е|ое))?\s+(?:числ\w*|{_MONTH})", re.I),  # 12 декабря
     re.compile(rf"(?:\b{_PREP}\s+)?(?<![\d:.])\d{{1,2}}[:.]\d{{2}}(?![\d])(?:\s*{_DAYPART})?", re.I),   # 13:03, 12.12
     re.compile(rf"(?:\b{_PREP}\s+)?\b{_CARD}\s+(?:(?:ноль|нуля)\s+(?:{'|'.join(_UNITS)})|{_CARD})"
                rf"(?=\s*(?:[,.!?…;:]|$|\s+{_DAYPART}|\s+(?:будет|идёт|идет|начн|начал|уйд|перейд|смен)))", re.I),
@@ -141,7 +142,6 @@ _OWN_NUMBERS = [
     re.compile(rf"(?:\b(?:в|во)\s+)?\b{_NUMBER}\s+{_HOUSE}", re.I),                                        # седьмой дом
     re.compile(rf"\b{_HOUSE}\s+(?:номер\s+)?(?:\d{{1,2}}|{_CARD})\b", re.I),                                # дом 7
     re.compile(rf"(?:\b{_PREP}\s+)?\b{_NUMBER}\s+лунн\w*\s+(?:день|дня|дне|дню|сутки|суток)", re.I),       # 26-й лунный
-    re.compile(rf"(?:\b{_PREP}\s+)?\b(?:{_NUMBER}|\d{{1,2}})\s+(?:числ\w*|{_MONTH})", re.I),               # 12 декабря
 ]
 # a sign of a body or of the ascendant is the machine's too («Асцендент у тебя в Козероге»)
 _BODY_SIGN = re.compile(rf"\b(?:в|во)\s+{_SIGN_WORD}\b", re.I)
@@ -213,13 +213,14 @@ def labels(facts: dict | None, entry: datetime | None = None, tz: str | None = N
         frm, to, nxt = v[0], v[1], (v[2] if len(v) > 2 else False)
         day = "завтра " if nxt else ""
         out[f"дом {n}"] = f"{_ord_word(n, 'nom')} дом, {day}с {frm} до {to}"
-        out[f"дом {n} с"] = f"{day}{frm}"
-        out[f"дом {n} до"] = f"{day}{to}"
+        out[f"дом {n} с"] = f"{frm}{' завтра' if nxt else ''}"
+        out[f"дом {n} до"] = f"{to}{' завтра' if nxt else ''}"
         a, b = _minutes(frm) + (1440 if nxt else 0), _minutes(to) + (1440 if nxt else 0)
         if b <= a:
             b += 1440
         if a <= minute < b:
-            out["дом сейчас"] = f"{_ord_word(n, 'nom')} дом, до {to}"
+            out["дом сейчас"] = f"{_ord_word(n, 'nom')} дом"
+            out["дом сейчас до"] = f"{to}{' завтра' if nxt else ''}"
     for body, (deg, sign, house) in (facts.get("bodies") or {}).items():
         where = f"в {_ord_word(deg, 'prep')} градусе {SIGN_GEN[sign]}"
         if body != "Асцендент" and house:
@@ -257,10 +258,11 @@ def _word_labels(facts: dict, entry, zone, lunar_till: str, now: datetime, event
     for h in line:
         n = h["n"]
         out[f"дом {n}"] = f"{_ord_word(n, 'nom')} дом, {day_now.when_words(h['start'], now)}"
-        out[f"дом {n} с"] = day_now.when_words(h["start"], now)
-        out[f"дом {n} до"] = day_now.when_words(h["end"], now)
+        out[f"дом {n} с"] = "с " + _gen_when(h["start"], now)
+        out[f"дом {n} до"] = "до " + _gen_when(h["end"], now)
     if cur is not None:
         out["дом сейчас"] = f"{_ord_word(cur['n'], 'nom')} дом"
+        out["дом сейчас до"] = "до " + _gen_when(cur["end"], now)
     for body, (deg, sign, house) in (facts.get("bodies") or {}).items():
         where = f"в {SIGN_PREP[sign]}"
         if body != "Асцендент" and house:
@@ -286,6 +288,23 @@ def _word_labels(facts: dict, entry, zone, lunar_till: str, now: datetime, event
                           f"{day_now.part_word(e['at'])}, в {_ord_word(e['house'] or 0, 'prep')} доме корня "
                           f"({e['theme']})")
     return out
+
+
+def _gen_when(dt: datetime, now: datetime) -> str:
+    """«сегодняшнего вечера», «завтрашнего утра», «ночи» - after «с» / «до», without a number."""
+    from telepat.astro import day_now
+    part = {"ночь": "ночи", "утро": "утра", "день": "дня", "вечер": "вечера", "поздний вечер": "позднего вечера"}[
+        day_now.part_of_day(dt)]
+    days = (dt.date() - now.date()).days
+    if part == "ночи":
+        return "ночи"
+    if days == 0:
+        return {"утра": "сегодняшнего утра", "дня": "сегодняшнего дня", "вечера": "сегодняшнего вечера",
+                "позднего вечера": "позднего вечера"}[part]
+    if days == 1:
+        return {"утра": "завтрашнего утра", "дня": "завтрашнего дня", "вечера": "завтрашнего вечера",
+                "позднего вечера": "завтрашнего позднего вечера"}[part]
+    return part
 
 
 _LABELIZE_TIME = re.compile(r"(?<![\d:\[])([0-2]\d):([0-5]\d)(?![\d:])")
@@ -363,12 +382,15 @@ def render(text: str, table: dict[str, str], lead: str = "") -> tuple[str, list[
         for m in _LABEL.finditer(sentence):           # the brain's own words between the labels
             out.append(sentence[pos:m.start()] if world else _cut_own(sentence[pos:m.start()], notes, astro))
             value = index.get(_norm(m.group(1)))
+            if value and re.match(r"(?:с|со|до|после|к|в|во)\s", value) and out:
+                out[-1] = re.sub(r"\s*\b(?:[Сс]|[Сс]о|[Дд]о|[Пп]осле|[Кк]|[Вв]|[Вв]о)\s*$", " ", out[-1])
             if value is None:
                 notes.append(f"метка [[{m.group(1)}]] — у машины её нет, не сказана")
             out.append(value or " ")
             pos = m.end()
         out.append(sentence[pos:] if world else _cut_own(sentence[pos:], notes, astro))
-        if _KITCHEN.search(plain) and not _CAR.search(plain):
+        own = _LABEL.sub(" ", sentence)
+        if _KITCHEN.search(own) and not _CAR.search(own):
             del out[start:]                           # «машина посчитала», «по машине», «метка» - not said
             out.append(" " if sentence[:1].isspace() else "")
             notes.append("фраза про «машину» — не сказана")
