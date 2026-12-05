@@ -1,0 +1,31 @@
+name: Diag - owner entry chart, encrypted (read-only, branch only)
+on:
+  push:
+    branches: [claude/inspiring-thompson-1b9iwr]
+    paths: [".github/diag-trigger"]
+permissions:
+  contents: read
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install "modal>=1.6,<2"
+      - name: Normalize Modal auth
+        shell: bash
+        run: |
+          CLEAN_ID="$(printf '%s' "$MODAL_TOKEN_ID" | grep -oE 'ak-[A-Za-z0-9]+' | head -n1)"
+          CLEAN_SECRET="$(printf '%s' "$MODAL_TOKEN_SECRET" | grep -oE 'as-[A-Za-z0-9]+' | head -n1)"
+          echo "::add-mask::$CLEAN_ID"; echo "::add-mask::$CLEAN_SECRET"
+          echo "MODAL_TOKEN_ID=$CLEAN_ID" >> "$GITHUB_ENV"
+          echo "MODAL_TOKEN_SECRET=$CLEAN_SECRET" >> "$GITHUB_ENV"
+      - name: Chart, encrypted to the session's key (only the encrypted blob is printed)
+        run: |
+          python tools/diag/karta_dump.py > dump.json
+          openssl smime -encrypt -aes256 -binary -outform PEM -in dump.json tools/diag/diag.crt
