@@ -392,6 +392,22 @@ async def seans_start(request: Request) -> dict:
             "waiting": max(0, int(elapsed))}
 
 
+@app.post("/seans/gorod")
+@app.post("/seans/en/gorod")
+async def seans_city(request: Request) -> dict:
+    """05.12 (owner): «Ваш город Ижевск? Верно / Изменить» before the paid chart - the city he typed, found by name.
+    The chart is read for the city the visitor confirmed, never for the network's guess (a VPN shows another one)."""
+    from telepat.llm import world
+    if not rate_limiter.allow("seans_gorod", _ip(request), limit=voice_connect_limit() * 2):
+        raise HTTPException(status_code=429, detail="rate_limited", headers={"Retry-After": "60"})
+    body = await _json(request)
+    found = await world.place(str(body.get("gorod") or "")[:60])
+    if not found:
+        raise HTTPException(status_code=404, detail="city_not_found")
+    return {"ok": True, "city": found["city"], "region": found.get("region") or "", "country": found.get("country") or "",
+            "lat": found["lat"], "lon": found["lon"], "tz": found.get("tz") or ""}
+
+
 @app.post("/seans/karta")
 async def seans_chart(request: Request) -> dict:
     """«Ожидайте. Ваша карта готовится.»: is the WHOLE chart read. 30.11 (owner): «Квантареон появляется, когда уже
