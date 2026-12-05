@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import uuid
 
 import httpx
 from datetime import datetime, timedelta, timezone
@@ -41,6 +42,12 @@ WATCH_PHRASE = os.getenv("TELEPAT_WATCH_PHRASE", "Секунду, я здесь,
 RESUME_BACK_PHRASE_EN = os.getenv("TELEPAT_RESUME_BACK_PHRASE_EN", "I'm back. Let's go on.")
 IDLE_FIRST_PHRASE_EN = os.getenv("TELEPAT_IDLE_FIRST_PHRASE_EN", "Are you there? Shall we go on?")
 IDLE_SECOND_PHRASE_EN = os.getenv("TELEPAT_IDLE_SECOND_PHRASE_EN", "I'm here. Whenever you want to go on, just say so.")
+# 05.12 (owner's test 20:48): which server process this is - after a dropped line the page tells whether it came back
+# to the same one (the network dropped) or to a new one (the old one restarted or fell)
+BOOT_ID = os.getenv("MODAL_TASK_ID") or uuid.uuid4().hex[:12]
+RESUME_PENDING_PHRASE = os.getenv("TELEPAT_RESUME_PENDING_PHRASE",
+                                  "Прости, связь на секунду пропала. Я тебя слышал, сейчас отвечу.")
+
 # 05.12 (owner: «больше 10 секунд тишина — критично, он должен переспросить»): the page heard no voice from the
 # face for 10 s after his words - the avatar asks again
 SILENCE_PHRASE = os.getenv("TELEPAT_SILENCE_PHRASE", "Прости, я тебя не расслышал. Повтори, пожалуйста.")
@@ -805,6 +812,7 @@ class VoiceSession:
         elif kind == "open" and self.audio_mode == "pcm" and not self._opened:
             # 09.11 (owner): he appeared - he greets first, a ready phrase (on the admin page: by name)
             self._opened = True
+            await self._send_quiet({"type": "server", "boot": BOOT_ID})
             if self._paid_code:
                 try:
                     variant = await seans.phrase_variant(self._paid_code)
@@ -820,9 +828,21 @@ class VoiceSession:
             # 05.12 (owner): the line dropped and the page connected again by itself - the same talk goes on: no
             # greeting, one short phrase, and the chart of this talk is kept whatever its age
             resumed = bool(message.get("resume"))
+            pending = ""
             if resumed:
                 text = RESUME_BACK_PHRASE if self.language.lower().startswith("ru") else RESUME_BACK_PHRASE_EN
                 self._trace("resumed after a dropped line")
+                # 05.12 (owner's test 20:48: «Ты разве не понял, что я сказал?»): the page gives the talk back - the
+                # last exchanges (if this process lost them) and his words the line took away; they are answered
+                restored = self._restore_talk(message.get("talk"))
+                pending = str(message.get("pending") or "").strip()[:600]
+                if pending and self.language.lower().startswith("ru"):
+                    text = RESUME_PENDING_PHRASE
+                await self._send_quiet({"type": "tool", "text": "Связь вернулась: "
+                                        + (f"разговор восстановлен со страницы ({restored} реплик)" if restored
+                                           else "разговор сервер помнит сам")
+                                        + (f"; твои слова, пропавшие при обрыве, — отвечаю: «{pending}»" if pending
+                                           else "")})
             try:
                 orchestrator.note_opener(session_id=self.session_id, user_id=self.user_id,
                                          language=self.language, text=text)
@@ -851,6 +871,8 @@ class VoiceSession:
                 self._weather_task = asyncio.create_task(know_weather())
             # 24.11: the wait for the chart runs aside - the browser's messages (his microphone) keep flowing
             self._opening_task = asyncio.create_task(self._open_after_chart(text))
+            if pending:
+                asyncio.create_task(self._answer_after_opening(pending))
             if getattr(self, "_cost", None) is not None and not message.get("resume"):   # 05.12: the talk minutes start
                 self._cost.started = monotonic()
                 asyncio.create_task(self._cost.begin())
@@ -1376,6 +1398,40 @@ class VoiceSession:
                 await self.websocket.send_json({"type": "barge_in", "turn_id": self._active_turn_id})
             except Exception:
                 pass
+
+    def _restore_talk(self, talk) -> int:
+        """05.12: after a dropped line the page brings the last exchanges back; they are put into the brain's history
+        only if this process does not have them (a new server process). Plain text only, short."""
+        if not isinstance(talk, list) or not self.session_id:
+            return 0
+        lines = [(str(x.get("who") or ""), str(x.get("text") or "").strip()[:400]) for x in talk[-8:]
+                 if isinstance(x, dict)]
+        lines = [(who, text) for who, text in lines if who in ("он", "ты") and text]
+        if not lines:
+            return 0
+        from telepat.core.session_service import session_store
+        session = session_store.get_or_create(session_id=self.session_id, user_id=self.user_id, language=self.language)
+        if session.history:
+            return 0
+        for who, text in lines:
+            session_store.append(session.session_id, "user" if who == "он" else "assistant", text)
+            self._dialog.append((who, text))
+        return len(lines)
+
+    async def _answer_after_opening(self, pending: str) -> None:
+        """05.12: his words lost in the dropped line - answered right after the short «связь вернулась» phrase."""
+        try:
+            if self._opening_task is not None:
+                await asyncio.gather(self._opening_task, return_exceptions=True)
+            task = self._response_task
+            if task is not None:
+                await asyncio.gather(task, return_exceptions=True)
+            if not self._closed:
+                await self._on_transcript(pending)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Could not answer the words lost in the dropped line")
 
     async def _open_after_chart(self, text: str) -> None:
         """The greeting once the chart's first sections are there; the paid clock starts with it."""
