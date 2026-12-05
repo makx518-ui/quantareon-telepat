@@ -179,7 +179,9 @@ _NUM_HOUR = {"час": 1, "одного": 1, "один": 1, "два": 2, "дву
              "одиннадцати": 11, "двенадцать": 12, "двенадцати": 12}
 _PARTS = {"утр": (8, "утро"), "днём": (14, "день"), "днем": (14, "день"), "дня": (14, "день"), "вечер": (19, "вечер"),
           "ноч": (2, "ночь"), "обед": (13, "день")}
-_ASK_TIME = re.compile(r"\b(?:в|к|около|после|до|на)\s+(\d{1,2})(?::(\d{2}))?\b(?:\s*час\w*)?|"
+_ASK_TIME = re.compile(r"\b(?:в|к|около|после|до|на)\s+(\d{1,2})(?::(\d{2}))?\b(?!-?(?:го|е|ое|ая|ого|ой|я|й|м)\b)"
+                       r"(?!\s*(?:-\s*)?(?:январ|феврал|март|апрел|ма[йя]|июн|июл|август|сентябр|октябр|ноябр|декабр|числ))"
+                       r"(?:\s*час\w*)?|"
                        r"\b(?:в|к|около|после|до|на)\s+(" + "|".join(sorted(_NUM_HOUR, key=len, reverse=True)) +
                        r")\b(?:\s+час\w*)?(?:\s+(утра|дня|вечера|ночи))?|\bв\s+(полдень|полночь)\b", re.I)
 _ASK_PART = re.compile(r"\b(сегодня|завтра)?\s*(утром|днём|днем|вечером|ночью|к вечеру|к ночи|к утру|в обед)\b", re.I)
@@ -491,3 +493,79 @@ def topic_hours(chart, text: str, now: datetime) -> list[tuple[str, list[dict]]]
         if hs:
             out.append((name, hs))
     return out
+
+
+# ── 05.12 (owner: «карта — фон, говорить как человек с человеком»): the day in plain words, no number, no sky
+PLAIN = {1: "он сам — как себя чувствует и как его видят", 2: "деньги, свои дела, то, на что он опирается",
+         3: "разговоры, переписка, люди рядом", 4: "дом, семья, близкие, покой",
+         5: "радость, любимое дело, дети, любовь", 6: "работа, дела по распорядку, здоровье",
+         7: "близкий человек, партнёр, договорённости", 8: "общие деньги, долги, то, что глубоко задевает",
+         9: "учёба, дорога, вера, взгляд на жизнь", 10: "дело, цели, начальство, как его оценивают",
+         11: "друзья, планы, единомышленники", 12: "тишина, одиночество, то, что скрыто от других"}
+
+
+def plain_block(chart, now: datetime | None = None) -> str:
+    tz = (chart.place or {}).get("tz") or "Europe/Samara"
+    now = (now or datetime.now(timezone.utc)).astimezone(ZoneInfo(tz))
+    line = timeline(chart.hours, chart.moment, tz)
+    cur = house_at(line, now)
+    if cur is None:
+        return ""
+    nxt = [h for h in line if h["start"] >= cur["end"]][:6]
+    mood = ""
+    try:                                              # 05.12 (owner: «Луна — главный эмоциональный триггер»)
+        till = datetime.fromisoformat(chart.lunar_day_till).astimezone(now.tzinfo) if chart.lunar_day_till else None
+    except ValueError:
+        till = None
+    if till is not None and till > now:
+        mood = (f" Настроение (главное в его чувствах — из понимания его выше) сменится {when_words(till, now)}: "
+                "с этого момента его состояние заметно меняется.")
+    return ("КАК ИДЁТ ЕГО ДЕНЬ (для понимания; вслух — только смысл, без часов, дат и неба). Сейчас "
+            f"({part_of_day(now)}) на первом месте: {PLAIN[cur['n']]}. Дальше: "
+            + "; ".join(f"{when_words(h['start'], now)} — {PLAIN[h['n']]}" for h in nxt) + "." + mood)
+
+
+def plain_moments(chart, text: str, now: datetime | None = None) -> str:
+    tz = (chart.place or {}).get("tz") or "Europe/Samara"
+    now = (now or datetime.now(timezone.utc)).astimezone(ZoneInfo(tz))
+    line = timeline(chart.hours, chart.moment, tz)
+    rows = []
+    for said, at, end in asked_moments(text, now):
+        hs = ([house_at(line, at)] if end is None else [h for h in line if h["start"] < end and h["end"] > at])
+        hs = [h for h in hs if h]
+        if hs:
+            rows.append(f"«{said}» ({when_words(at, now)}): " + "; потом ".join(PLAIN[h["n"]] for h in hs) + ".")
+    from telepat.astro.entry_notes import asked_dates
+    first, last = span_of(chart, tz)
+    nodal = {(int(d), int(mo)) for d, mo, _w, _x in _NODAL.findall(chart.srok or "")}
+    for d in asked_dates(text, now.date()):
+        if d < first or d > last:
+            rows.append(f"«{d.day} {_MONTHS[d.month - 1]}»: так далеко не видно — скажи это просто, по-человечески, и "
+                        "предложи поговорить о ближайших неделях; ничего не придумывай.")
+            continue
+        root = _moon_root_on(chart, d, tz)
+        rows.append(f"«{d.day} {_MONTHS[d.month - 1]}»: " + (f"на первом месте {PLAIN[root]}" if root else "обычный день")
+                    + ("; день напряжённый, лучше не взваливать на себя лишнего" if (d.day, d.month) in nodal else "")
+                    + ".")
+    for name, hs in topic_hours(chart, text, now):
+        rows.append(f"«{name}»: лучшее время — " + ", ".join(when_words(h["start"], now) for h in hs) + ".")
+    return ("ОН НАЗВАЛ МОМЕНТ — СМЫСЛ ЭТОГО ВРЕМЕНИ (вслух — словами, без часов и дат):\n" + "\n".join(rows)) if rows else ""
+
+
+_ORD_ROOT = {"первом": 1, "втором": 2, "третьем": 3, "четвёртом": 4, "четвертом": 4, "пятом": 5, "шестом": 6, "седьмом": 7,
+             "восьмом": 8, "девятом": 9, "десятом": 10, "одиннадцатом": 11, "двенадцатом": 12}
+
+
+def _moon_root_on(chart, d: date, tz: str) -> int | None:
+    """Which house of the root the Moon walks at noon of that day (the machine's «Луна по домам корня»)."""
+    zone = ZoneInfo(tz)
+    year = chart.moment.astimezone(zone).year
+    noon = datetime(d.year, d.month, d.day, 12, tzinfo=zone)
+    for d1, m1, h1, i1, d2, m2, h2, i2, house, _theme in _MOON_ROOT.findall(chart.srok or ""):
+        y1 = year + (1 if int(m1) < chart.moment.astimezone(zone).month - 1 else 0)
+        y2 = year + (1 if int(m2) < chart.moment.astimezone(zone).month - 1 else 0)
+        a = datetime(y1, int(m1), int(d1), int(h1), int(i1), tzinfo=zone)
+        b = datetime(y2, int(m2), int(d2), int(h2), int(i2), tzinfo=zone)
+        if a <= noon < b:
+            return _ORD_ROOT.get(house.lower())
+    return None

@@ -89,6 +89,12 @@ _WANTS_LONG = re.compile(
 VOICE_MAX = int(os.getenv("TELEPAT_VOICE_MAX_LETTERS", "240"))   # 05.12: Yandex v3 refuses more than 250 letters
 
 
+# 05.12 (owner): he asks about astrology himself - the avatar may answer it (as a wise psychologist who knows it)
+_ASKS_SKY = re.compile(r"астролог|гороскоп|натал|карт[аеуы]\b|по звёзд|по звезд|звёзды|звезды|планет|знак\w*\s+(?:зодиак|у меня)|"
+                       r"асцендент|\bлун(?:а|е|у|ы|о|ой|ою)\b|солнц|меркури|венер|марс|юпитер|сатурн|уран|нептун|плутон|хирон|"
+                       r"ретроград|аспект|транзит|новолун|полнолун|лунн\w*\s+д|\bдом[ае]?\b.{0,12}(?:карт|астролог)", re.I)
+
+
 def _voice_pieces(text: str, limit: int = VOICE_MAX) -> list[str]:
     """05.12 (owner's log 19:42, «Too long text» checked on Yandex: 240 letters - voice, 260 - error): a phrase longer
     than the limit is said in several pieces - by sentences, then by commas, then by words."""
@@ -330,8 +336,10 @@ class VoiceSession:
         paid_chart=None,
         paid_seconds: int = 0,
         paid_code: str | None = None,
+        as_visitor: bool = False,
     ) -> None:
         self.websocket = websocket
+        self._as_visitor = bool(as_visitor)
         # 14.11 (owner): a paid consultation by booking - the talk lasts exactly the paid minutes;
         # a minute before the end the avatar gently warns, at the end he says goodbye (telepat/core/seans.py)
         self.talk_until = talk_until
@@ -412,6 +420,7 @@ class VoiceSession:
         # to the question instead of being answered as a scrap.
         self.browser_vad = bool(browser_vad)
         self.owner = bool(owner) and self.audio_mode == "pcm"   # 09.11: the owner's admin page (tests, Влад)
+
         self.thought_grace_seconds = float(os.getenv("TELEPAT_VOICE_THOUGHT_GRACE_SECONDS", "1.4"))
         if self.audio_mode == "pcm":   # 07.11 (owner): the live avatar waits 0.8 s for an unfinished thought
             self.thought_grace_seconds = float(os.getenv("TELEPAT_AVATAR_THOUGHT_GRACE_SECONDS", "0.8"))
@@ -789,7 +798,7 @@ class VoiceSession:
                     return
                 text, self._paid_farewell = openers.PAID_PHRASES[variant]
             else:
-                text = openers.pick(owner=self.owner, user_id=self.user_id,
+                text = openers.pick(owner=self.persona_owner, user_id=self.user_id,
                                     minutes=self.talk_minutes if self.talk_until is not None else None,
                                     name=self.talk_name)
             # 05.12 (owner): the line dropped and the page connected again by itself - the same talk goes on: no
@@ -982,7 +991,7 @@ class VoiceSession:
             self._trace("web look-up again - skipped", query)
             return                                   # 12.11: the same thing is not looked up twice in a talk
         self._looked_up.add(key)
-        asked = self.owner                           # with Влад: he asked for it (tests); visitors: its own need
+        asked = self.persona_owner                   # with Влад: he asked for it (tests); visitors: its own need
         self._trace("web look-up", query)
 
         async def job() -> None:
@@ -1020,7 +1029,7 @@ class VoiceSession:
             await self._send_quiet({"type": "sky", "state": "done" if text else "none", "query": query})
             if not text:
                 return
-            self._found.append({"kind": "sky", "query": query, "text": text, "asked": self.owner})
+            self._found.append({"kind": "sky", "query": query, "text": text, "asked": self.persona_owner})
             self._sky_follow = (3, query)        # 13.11: the follow-up questions go on with this sky
             await self._tell_found_when_quiet()
 
@@ -1037,9 +1046,9 @@ class VoiceSession:
             text = await world.answer(kind, query, self._here())
             await self._send_quiet({"type": "tool", "text": ("Готово — расскажет к месту" if text else
                                                              "Не получилось — скажет честно")})
-            if not text and not self.owner:
+            if not text and not self.persona_owner:
                 return
-            self._found.append({"kind": kind, "query": query, "text": text or "", "asked": self.owner})
+            self._found.append({"kind": kind, "query": query, "text": text or "", "asked": self.persona_owner})
             await self._tell_found_when_quiet()
 
         asyncio.create_task(job())
@@ -1216,7 +1225,7 @@ class VoiceSession:
         from telepat.astro import entry_notes
         n = len(entry_notes._SECTIONS)
         done = getattr(chart, "done", 0) or 0
-        if self.owner:
+        if self.persona_owner:
             if chart is None or chart.state in ("new", "counting"):
                 return "Карту ещё считаю. Как Сонет её прочитает — сам скажу и расскажу про твой день."
             return (f"Карта ещё читается: готово {done} из {n}. Как Сонет дочитает — сам скажу и расскажу "
@@ -1399,7 +1408,10 @@ class VoiceSession:
         from telepat.psychology import supervisor
         portrait = ""
         if self._entry is not None and self._entry.notes:
-            portrait = supervisor.section(self._entry.notes, "ПСИХОЛОГИЧЕСКИЙ ПОРТРЕТ")
+            # 05.12 (self-check): a visitor's talk - the psychologist reads the brief in plain words, not the sky
+            portrait = (supervisor.section(self._entry.notes, "ПСИХОЛОГИЧЕСКИЙ ПОРТРЕТ") if self.persona_owner else
+                        supervisor.section(self._entry.notes, "СВОДКА ДЛЯ ЖИВОГО РАЗГОВОРА")
+                        or supervisor.section(self._entry.notes, "РАССКАЗ О ДНЕ"))
         began = monotonic()
         notes = await supervisor.read(self._dialog[-30:], portrait, self._psy_notes, session_id=self.session_id)
         took = monotonic() - began
@@ -1582,15 +1594,21 @@ class VoiceSession:
         if self._entry is None:
             if self.audio_mode == "pcm" and (self.owner or self.talk_until is not None):
                 from telepat.astro import entry_notes
-                return self._with_labels({"astro_now": entry_notes.no_chart_block(self.owner) + self._clock_tail()})
+                return self._with_labels({"astro_now": entry_notes.no_chart_block(self.persona_owner) + self._clock_tail()})
             return {}
-        out = {"astro_now": self._entry.live_line(owner=self.owner) + self._clock_tail()}
+        visitor = not self.persona_owner
+        out = {"astro_now": self._entry.live_line(owner=self.persona_owner, plain=visitor) + self._clock_tail()}
         # 05.12 (owner): «опора — только машинная»: this minute of his day and every moment he named, found by the
-        # server in the machine's table (the brain counts nothing itself)
+        # server in the machine's table (the brain counts nothing itself). A visitor's talk (or Влад «как посетитель»):
+        # the same, in plain words - no hour, no house, no sky
         try:
             from telepat.astro import day_now
-            found = day_now.moment_facts(self._entry, transcript)
-            ready = [x for x in (day_now.brain_block(self._entry), found) if x]
+            if visitor:
+                found = day_now.plain_moments(self._entry, transcript)
+                ready = [x for x in (day_now.plain_block(self._entry), found) if x]
+            else:
+                found = day_now.moment_facts(self._entry, transcript)
+                ready = [x for x in (day_now.brain_block(self._entry), found) if x]
             if ready:
                 out["astro_now"] += "\n\n" + "\n\n".join(ready)
             if self.owner:                                # 05.12 (owner): «чтобы всё было видно» - on the board
@@ -1598,7 +1616,8 @@ class VoiceSession:
                     asyncio.create_task(self._tell_given(found))
         except Exception as exc:
             logger.warning("Day position failed: %s", type(exc).__name__)
-        block = self._entry.prompt_block(owner=self.owner, with_period=entry_notes_wants_period(transcript))
+        block = self._entry.prompt_block(owner=self.persona_owner, with_period=entry_notes_wants_period(transcript),
+                                         brief_only=not self.persona_owner)
         from telepat.astro import entry_notes, machine_numbers
         try:
             table = self._number_labels()
@@ -1611,8 +1630,17 @@ class VoiceSession:
         now_hhmm = datetime.now(timezone.utc).astimezone(ZoneInfo((self._entry.place or {}).get("tz") or "Europe/Samara"))
         out["astro_now"] = machine_numbers.labelize(out["astro_now"], table).replace(
             now_hhmm.strftime("%H:%M"), "[[сейчас]]")
-        days = self._entry.days_block(transcript) if self._entry.days else ""
-        if entry_notes.wants_period(transcript):          # 14.11: the 30 days only when he asks about them
+        # 05.12 (owner: «если спросят про астрологию — не ограничивать, отвечать как мудрый психолог»): he asked about the
+        # sky himself - this turn the brain gets the astrological part of Sonnet's reading to answer from (nothing made up)
+        self._sky_ok = bool(visitor and _ASKS_SKY.search(transcript or ""))
+        if self._sky_ok:
+            astro = "\n\n".join(x for x in (entry_notes._section(self._entry.notes, t) for t in (
+                "НАМЕРЕНИЕ", "КАРМИЧЕСКАЯ ОСЬ", "ЛУНА", "СОЛНЦЕ", "ПЛАНЕТЫ", "НЕРВ ДНЯ", "СЦЕНАРИЙ НЕДЕЛИ")) if x)
+            if astro:
+                out["astro_days"] = ("АСТРОЛОГИЯ — ОН САМ СПРОСИЛ (разбор его карты; отвечай по нему понятно и коротко, "
+                                     "без цифр, часов и дат, ничего сверх этого не придумывай; потом — к нему):\n" + astro)
+        days = self._entry.days_block(transcript) if self._entry.days and not visitor else ""
+        if entry_notes.wants_period(transcript) and not visitor:   # 14.11: the 30 days only when he asks about them
             days = "\n\n".join(x for x in (days, self._entry.period_block()) if x)
         if days:
             out["astro_days"] = machine_numbers.labelize(days, table)
@@ -1634,7 +1662,12 @@ class VoiceSession:
             table = self._number_labels()
         except Exception:
             return out
-        if self._entry is None:
+        if not self.persona_owner:
+            # 05.12 (owner: «посетителю — без цифр; карта — только фон»): no labels at all, no number at all
+            note = ("НИКАКИХ ЦИФР И НИКАКОГО НЕБА ВСЛУХ: ни времени, ни дат, ни градусов, ни домов, ни планет, ни «карты» — "
+                    "время только словами («к вечеру», «завтра утром», «в ближайшие дни»). Говори о нём самом, как "
+                    "живой психолог.")
+        elif self._entry is None:
             note = ("ЦИФРЫ — ТОЛЬКО ИЗ РАСЧЁТА. Карты у тебя нет — ни времени по небу, ни градусов, ни домов, ни "
                     "лунного дня, ни дат не называй, своими цифрами и словами тоже. Время сейчас — только меткой "
                     "[[сейчас]] = " + table.get("сейчас", "") + ".")
@@ -2070,7 +2103,7 @@ class VoiceSession:
                         for kind, query, task in ready:
                             text = task.result() if task.done() and not task.cancelled() and not task.exception() else None
                             if text:
-                                found.append({"kind": kind, "query": query, "text": text, "asked": self.owner,
+                                found.append({"kind": kind, "query": query, "text": text, "asked": self.persona_owner,
                                               "now": True, **({"follow": True} if follow and kind == "sky" else {})})
                                 now_kinds.add(kind)
                             from telepat.llm import world as _world
@@ -2115,7 +2148,7 @@ class VoiceSession:
                                 language=language, request_id=f"voice-{self._connection_id}-{turn_id}",
                                 metadata={"spoken": True, "channel": "live-avatar",
                                           **({"brain": route.brain} if route else {}),
-                                          **({"owner": True} if self.owner else {}),
+                                          **({"owner": True} if self.persona_owner else {}),
                                           **({"interrupted": interrupted} if interrupted else {}),
                                           **({"found": found} if found else {}),
                                           **({"known": known} if known else {}),
@@ -2172,7 +2205,7 @@ class VoiceSession:
                             phrase, buf = gpt_clean(to_spoken(piece)), buf[cut:]
                             # 15.11 (owner's first booked talk): Qwen opened with «Слушаю тебя.» though its note
                             # forbids it - with a visitor such an empty opener is not said at all
-                            if first and not self.owner and _EMPTY_OPENER.match(phrase or ""):
+                            if first and not self.persona_owner and _EMPTY_OPENER.match(phrase or ""):
                                 phrase = ""
                             if phrase and not closed:
                                 pieces = _voice_pieces(phrase)
@@ -2463,7 +2496,7 @@ class VoiceSession:
                 missed = [f for f in now_items if not _was_said(f.get("text") or "", said or full)]
                 if missed and not (said and full and len(full) > len(said) + 20):
                     self._trace("data not said - told next", ", ".join(f["kind"] for f in missed))
-                    self._found.extend({**f, "now": False, "asked": self.owner} for f in missed)
+                    self._found.extend({**f, "now": False, "asked": self.persona_owner} for f in missed)
                     asyncio.create_task(self._tell_found_when_quiet())
                 if fixed is not None:
                     said = full = ""
@@ -2575,7 +2608,7 @@ class VoiceSession:
     def _machine_readout(self, transcript: str) -> list[str]:
         """05.12 (owner): «мне точные цифры для сверки» - Влад asked about the hours, the houses, the ascendant, the
         Moon, the lunar day or a moment: the machine's sentences to say first. A visitor hears no numbers (none)."""
-        if not self.owner or self._entry is None or getattr(self._entry, "state", "") != "ready" or not transcript:
+        if not self.persona_owner or self._entry is None or getattr(self._entry, "state", "") != "ready" or not transcript:
             return []
         # 05.12 (owner's log 19:42: «зачем машинное он читает? это же в фоне идёт… чтобы не как попугай: машина мне
         # дала»): the machine is never read aloud - its facts are the brain's background, its numbers come only
@@ -2594,6 +2627,12 @@ class VoiceSession:
             logger.warning("Machine readout failed: %s", type(exc).__name__)
             return []
 
+    @property
+    def persona_owner(self) -> bool:
+        """05.12 (owner): «на админке — как будто я посетитель»: the avatar talks to him exactly as to a visitor (the
+        psychologist, no numbers, no kitchen); his board, test chart and the talk's cost stay his."""
+        return bool(getattr(self, "owner", False)) and not getattr(self, "_as_visitor", False)
+
     def _number_labels(self) -> dict[str, str]:
         """05.12 (owner: «все цифры машинные»): the labels the brain writes instead of numbers, with the machine's
         values; without a chart - only the time now (no number of a sky is said at all)."""
@@ -2601,18 +2640,20 @@ class VoiceSession:
         # 05.12 (owner: «посетителю без цифр, мне — точные цифры»)
         if self._entry is not None:
             try:
-                return self._entry.labels(words=not self.owner)
+                return self._entry.labels(words=not self.persona_owner)
             except Exception as exc:
                 logger.warning("Machine labels failed: %s", type(exc).__name__)
         here = self._here() or OWNER_HOME
-        return machine_numbers.labels(None, tz=here.get("tz"), words=not self.owner)
+        return machine_numbers.labels(None, tz=here.get("tz"), words=not self.persona_owner)
 
     def _numbers_quiet(self, text: str, language: str, lead: str = "") -> str:
         if not text or not (language or "ru").lower().startswith("ru"):
             return text
         from telepat.astro import machine_numbers
         try:
-            return machine_numbers.render(text, self._number_labels(), lead)[0]
+            return machine_numbers.render(text, self._number_labels(), lead,
+                                          no_sky=not self.persona_owner and not getattr(self, "_sky_ok", False),
+                                          signs_ok=getattr(self, "_sky_ok", False))[0]
         except Exception as exc:                       # never stops the voice; the text then goes without numbers
             logger.warning("Machine numbers failed: %s", type(exc).__name__)
             return re.sub(r"\[\[[^\]]*\]\]|\d+", "", text)
@@ -2625,7 +2666,9 @@ class VoiceSession:
         from telepat.astro import machine_numbers
         used: list[str] = []
         try:
-            said, notes = machine_numbers.render(text, self._number_labels(), lead, used)
+            said, notes = machine_numbers.render(text, self._number_labels(), lead, used,
+                                                 no_sky=not self.persona_owner and not getattr(self, "_sky_ok", False),
+                                                 signs_ok=getattr(self, "_sky_ok", False))
         except Exception as exc:
             logger.warning("Machine numbers failed: %s", type(exc).__name__)
             return re.sub(r"\[\[[^\]]*\]\]|\d+", "", text)

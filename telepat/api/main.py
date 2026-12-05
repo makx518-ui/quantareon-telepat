@@ -764,6 +764,9 @@ async def voice_socket(websocket: WebSocket) -> None:
             place=_voice_place(params),
             entry_iso=None,
             entry_at=_entry_point(params),
+            # 05.12 (owner): «без суеты — на админке он говорит со мной как с посетителем»: always; his board and his
+            # free test chart stay (TELEPAT_OWNER_AS_VISITOR=0 brings back the test talk with numbers)
+            as_visitor=bool(owner) and os.getenv("TELEPAT_OWNER_AS_VISITOR", "1") != "0",
         )
         await voice_session.run()
     finally:
