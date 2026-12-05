@@ -37,7 +37,12 @@ RESUME_BACK_PHRASE = os.getenv("TELEPAT_RESUME_BACK_PHRASE", "Я снова на
 IDLE_FIRST_PHRASE = os.getenv("TELEPAT_IDLE_FIRST_PHRASE", "Ты здесь? Продолжим?")   # 05.12: 30 s of quiet
 IDLE_SECOND_PHRASE = os.getenv("TELEPAT_IDLE_SECOND_PHRASE", "Я здесь. Когда захочешь продолжить — просто скажи.")
 WATCH_PHRASE = os.getenv("TELEPAT_WATCH_PHRASE", "Секунду, я здесь, сейчас отвечу.")   # 05.12: the watchdog's second time
+RESUME_BACK_PHRASE_EN = os.getenv("TELEPAT_RESUME_BACK_PHRASE_EN", "I'm back. Let's go on.")
+IDLE_FIRST_PHRASE_EN = os.getenv("TELEPAT_IDLE_FIRST_PHRASE_EN", "Are you there? Shall we go on?")
+IDLE_SECOND_PHRASE_EN = os.getenv("TELEPAT_IDLE_SECOND_PHRASE_EN", "I'm here. Whenever you want to go on, just say so.")
+WATCH_PHRASE_EN = os.getenv("TELEPAT_WATCH_PHRASE_EN", "One moment, I'm here, answering now.")
 _BRAIN_NAME = {"qwen": "Квин", "sonnet": "Сонет", "gpt": "GPT"}
+RESUME_WORD_EN = os.getenv("TELEPAT_RESUME_WORD_EN", "Let me continue.")   # the English page
 # 22.11 (owner's log): Sonnet's first phrase was ready in 1.2 s, but Yandex gave no voice for 24 s (the kept-open
 # connection hung) - the avatar stood silent. The first piece of voice is waited this long, then asked again
 # on a fresh connection.
@@ -756,7 +761,7 @@ class VoiceSession:
             # greeting, one short phrase, and the chart of this talk is kept whatever its age
             resumed = bool(message.get("resume"))
             if resumed:
-                text = RESUME_BACK_PHRASE
+                text = RESUME_BACK_PHRASE if self.language.lower().startswith("ru") else RESUME_BACK_PHRASE_EN
                 self._trace("resumed after a dropped line")
             try:
                 orchestrator.note_opener(session_id=self.session_id, user_id=self.user_id,
@@ -1053,7 +1058,8 @@ class VoiceSession:
                 await self._send_quiet({"type": "tool", "text": f"Сторож: и со второго раза ответа нет — аватар "
                                                                 "говорит, что отвечает, и пробует ещё раз"})
                 self._response_task = asyncio.create_task(self._respond_streaming(
-                    "", turn_language=turn_language, turn_id=new_id, heard_at=monotonic(), fixed=WATCH_PHRASE))
+                    "", turn_language=turn_language, turn_id=new_id, heard_at=monotonic(),
+                    fixed=WATCH_PHRASE if turn_language.lower().startswith("ru") else WATCH_PHRASE_EN))
                 await asyncio.gather(self._response_task, return_exceptions=True)
                 if self._active_turn_id == new_id and not self._closed:
                     self._turn_counter += 1
@@ -1085,10 +1091,11 @@ class VoiceSession:
                     asked = 0                             # he spoke again - the counting starts anew
                 continue
             quiet = now - max(last, asked_at)
+            ru = self._turn_language().lower().startswith("ru")
             if asked == 0 and quiet >= first:
-                phrase, why = IDLE_FIRST_PHRASE, f"тишина {first:.0f} с"
+                phrase, why = (IDLE_FIRST_PHRASE if ru else IDLE_FIRST_PHRASE_EN), f"тишина {first:.0f} с"
             elif asked == 1 and quiet >= second:
-                phrase, why = IDLE_SECOND_PHRASE, f"ещё {second:.0f} с тишины"
+                phrase, why = (IDLE_SECOND_PHRASE if ru else IDLE_SECOND_PHRASE_EN), f"ещё {second:.0f} с тишины"
             else:
                 continue
             asked += 1
@@ -1128,7 +1135,8 @@ class VoiceSession:
             # по смыслу» - the rest starts at the beginning of the sentence that was cut (_unsaid_part)
             self._response_task = asyncio.create_task(self._respond_streaming(
                 "", turn_language=self._turn_language(), turn_id=self._turn_counter, heard_at=now,
-                fixed=RESUME_WORD + " " + cut["unsaid"]))
+                fixed=(RESUME_WORD if self._turn_language().lower().startswith("ru") else RESUME_WORD_EN) + " "
+                + cut["unsaid"]))
             return
 
     async def _tell_found_when_quiet(self) -> None:
@@ -2038,6 +2046,8 @@ class VoiceSession:
                             # 12.11 (owner's test): «Слушаю, держу курс, продолжаем.» - empty work clichés
                             # are cut out on the server; a phrase made only of them is not said at all
                             phrase, buf = gpt_clean(to_spoken(piece)), buf[cut:]
+                            phrase = await self._machine_check(phrase, turn_id,     # 05.12: numbers - machine's only
+                                                               " ".join(spoken_turn["planned"]))
                             # 15.11 (owner's first booked talk): Qwen opened with «Слушаю тебя.» though its note
                             # forbids it - with a visitor such an empty opener is not said at all
                             if first and not self.owner and _EMPTY_OPENER.match(phrase or ""):
@@ -2055,6 +2065,8 @@ class VoiceSession:
                                     closed = True
                         spoken_turn["buf"] = "" if closed else to_spoken(web_lookup.strip_marks(buf))   # not yet a phrase
                     tail = gpt_clean(to_spoken(web_lookup.strip_marks(buf)))
+                    if tail:
+                        tail = await self._machine_check(tail, turn_id, " ".join(spoken_turn["planned"]))
                     spoken_turn["buf"] = ""
                     if not tail and first and not closed and written.strip():
                         tail = "Договорились."     # the whole answer was clichés: one short live word instead
@@ -2216,6 +2228,13 @@ class VoiceSession:
                 self.user_id = meta["user_id"]
             if meta.get("session_id"):
                 self.session_id = meta["session_id"]
+            if fixed is None and meta.get("reply") and self._entry is not None:
+                from telepat.astro import facts_guard
+                checked, _ = facts_guard.check(meta["reply"], self._entry.machine_facts(), self._chart_minutes())
+                if checked != meta["reply"]:
+                    orchestrator.note_checked_reply(session_id=self.session_id, user_id=self.user_id,
+                                                    language=language, written=meta["reply"], checked=checked)
+                    meta["reply"] = checked
             await self.websocket.send_json({
                 # 12.11: the board shows the answer without the cut clichés (what the voice really says)
                 "type": "reply", "text": (meta.get("reply") if fixed is not None else
@@ -2244,6 +2263,35 @@ class VoiceSession:
         except Exception as exc:
             logger.warning("Spoken response failed: %s", type(exc).__name__)
             await self._send_turn_error("response", type(exc).__name__, turn_id)
+
+    def _chart_minutes(self) -> int | None:
+        """Now, by the clock of the chart's place (a time «now» is a machine's time too)."""
+        chart = self._entry
+        try:
+            tz = ZoneInfo((chart.place or {}).get("tz") or "Europe/Samara") if chart is not None else None
+        except Exception:
+            tz = None
+        if tz is None:
+            return None
+        now = datetime.now(timezone.utc).astimezone(tz)
+        return now.hour * 60 + now.minute
+
+    async def _machine_check(self, phrase: str, turn_id: int, before: str = "") -> str:
+        """05.12 (owner): «всё, что касается цифр, идёт машинное». Before a phrase is voiced, every time, degree, house
+        and lunar day in it is checked against the machine's chart; what the machine does not have is replaced by its
+        own number. Whatever brain wrote it (Sonnet, Qwen, GPT)."""
+        if not phrase or self._entry is None:
+            return phrase
+        from telepat.astro import facts_guard
+        try:
+            checked, fixes = facts_guard.check(phrase, self._entry.machine_facts(), self._chart_minutes(), before)
+        except Exception as exc:                       # the check never stops the voice
+            logger.warning("Machine check failed: %s", type(exc).__name__)
+            return phrase
+        if fixes:
+            self._trace(f"machine check #{turn_id}", "; ".join(fixes))
+            await self._send_quiet({"type": "tool", "text": "Сверка с машиной: " + "; ".join(fixes)})
+        return checked
 
     async def _first_sound(self, out: asyncio.Queue, ordered_at: float, turn_id: int) -> bytes | None:
         """05.12 (owner): the first sound of a phrase whose turn it is. None (the phrase goes as text) ONLY when the
