@@ -105,37 +105,48 @@ class OpenRouterConversationProvider(ConversationProvider):
         if not self.configured:
             raise RuntimeError("OPENROUTER_API_KEY is not configured")
         payload = self._payload(context, stream=True)
-        async with _http().stream("POST", self.endpoint, headers=self._headers(), json=payload) as response:
-            response.raise_for_status()
-            async for line in response.aiter_lines():
-                if not line.startswith("data:"):
-                    continue
-                data = line[5:].strip()
-                if data == "[DONE]":
-                    break
-                try:
-                    chunk = json.loads(data)
-                except json.JSONDecodeError:
-                    continue
-                if chunk.get("error"):
-                    raise RuntimeError(str(chunk["error"])[:200])
-                usage = chunk.get("usage")
-                if usage and usage_sink is not None:
-                    cached = int((usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
-                    total = int(usage.get("prompt_tokens") or 0)
-                    usage_sink["usage"] = ProviderUsage(
-                        input_tokens=max(0, total - cached),
-                        output_tokens=int(usage.get("completion_tokens") or 0),
-                        cached_input_tokens=cached)
-                    usage_sink["model"] = payload["model"]
-                    usage_sink["cached_tokens"] = cached
-                for choice in chunk.get("choices") or []:
-                    piece = (choice.get("delta") or {}).get("content")   # its thinking is not spoken
-                    if piece:
-                        yield piece
+        from telepat.observability import talk_cost
+        session_id = getattr(context, "session_id", None)
+        seen = {"id": None, "cost": False}
+        try:
+            async with _http().stream("POST", self.endpoint, headers=self._headers(), json=payload) as response:
+                response.raise_for_status()
+                async for line in response.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data)
+                    except json.JSONDecodeError:
+                        continue
+                    if chunk.get("error"):
+                        raise RuntimeError(str(chunk["error"])[:200])
+                    seen["id"] = seen["id"] or chunk.get("id")
+                    usage = chunk.get("usage")
+                    if usage and usage.get("cost") is not None and not seen["cost"]:
+                        seen["cost"] = True              # 05.12 (owner): the talk's cost on his board
+                        talk_cost.add_openrouter(session_id, usage.get("cost"))
+                    if usage and usage_sink is not None:
+                        cached = int((usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
+                        total = int(usage.get("prompt_tokens") or 0)
+                        usage_sink["usage"] = ProviderUsage(
+                            input_tokens=max(0, total - cached),
+                            output_tokens=int(usage.get("completion_tokens") or 0),
+                            cached_input_tokens=cached)
+                        usage_sink["model"] = payload["model"]
+                        usage_sink["cached_tokens"] = cached
+                    for choice in chunk.get("choices") or []:
+                        piece = (choice.get("delta") or {}).get("content")   # its thinking is not spoken
+                        if piece:
+                            yield piece
+        finally:
+            if not seen["cost"]:
+                talk_cost.later(session_id, seen["id"])
 
 
-async def warm(*, owner: bool) -> dict:
+async def warm(*, owner: bool, session_id: str | None = None) -> dict:
     """While the greeting plays: open the connection and put the avatar description into the cache.
     Only the description is read (the answer is cut at its first piece) - about 0.5 ₽ once per talk."""
     key = OpenRouterConversationProvider._key()
@@ -157,6 +168,11 @@ async def warm(*, owner: bool) -> dict:
                 return {"ok": False, "status": r.status_code}
             async for line in r.aiter_lines():
                 if line.startswith("data:") and '"choices"' in line:
+                    try:
+                        from telepat.observability import talk_cost
+                        talk_cost.later(session_id, json.loads(line[5:]).get("id"))
+                    except Exception:
+                        pass
                     break                    # the description is read and cached - enough
         return {"ok": True}
     except Exception as exc:

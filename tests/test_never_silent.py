@@ -367,3 +367,32 @@ def test_vlad_hears_the_machine_first_then_the_brain(fast, monkeypatch):
     assert any(f"с {c.hours[0]['from']} до {c.hours[0]['to']}" in p for p in voiced)
     assert voiced[-1] == "Главное — вечер про тебя самого."
     assert any(t.startswith("Цифры говорит машина:") for t in ws.tools())
+
+
+def test_a_long_answer_with_labels_goes_by_phrases_never_too_long_for_yandex(fast, monkeypatch):
+    # 05.12 (owner's log 19:42): after the first label the answer was not cut into phrases - one 600-letter piece,
+    # Yandex «Too long text» (checked: 240 letters - voice, 260 - error), the text window came up
+    from datetime import timedelta
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).parent))
+    import test_day_now as T
+    c = T.chart()
+    long = ("Остаток суток идёт от асцендента [[Асцендент]], и это время про тебя самого. "
+            + " ".join(PHRASES) + " " + " ".join(PHRASES))
+    s, ws, _ = make(monkeypatch, lambda n, ctx: [(0.01, w + " ") for w in long.split(" ")],
+                    lambda p: "error" if len(p) > 250 else 0.02)
+    s._entry = c
+    monkeypatch.setattr(S.VoiceSession, "_machine_readout", lambda self, t: [])
+    asyncio.run(answer(s, text="Как будет остаток суток?"))
+    voiced = said(ws)
+    assert len(voiced) > 10 and all(len(p) <= 240 for p in voiced)
+    assert not ws.of("subtitle"), "no text window"
+    assert "[[" not in " ".join(voiced) and "в двадцать" not in voiced[0].split("асцендента")[0]
+
+
+def test_the_machine_speaks_only_when_he_asks_for_numbers():
+    from telepat.astro.day_now import asks_numbers
+    assert not asks_numbers("Остаток суток вот с этой минуты и до 12 ночи, как будет расклад")
+    assert not asks_numbers("Не надо всё это. Просто события, а по смыслу")
+    assert asks_numbers("Назови точное время домов") and asks_numbers("Во сколько сменится дом?")

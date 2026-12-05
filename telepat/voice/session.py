@@ -85,6 +85,34 @@ _WANTS_LONG = re.compile(
     r"tell me|explain|in detail|why\b", re.I)
 
 
+VOICE_MAX = int(os.getenv("TELEPAT_VOICE_MAX_LETTERS", "240"))   # 05.12: Yandex v3 refuses more than 250 letters
+
+
+def _voice_pieces(text: str, limit: int = VOICE_MAX) -> list[str]:
+    """05.12 (owner's log 19:42, «Too long text» checked on Yandex: 240 letters - voice, 260 - error): a phrase longer
+    than the limit is said in several pieces - by sentences, then by commas, then by words."""
+    text = (text or "").strip()
+    if len(text) <= limit:
+        return [text] if text else []
+    bits: list[str] = []
+    for sentence in re.split(r"(?<=[.!?…])\s+", text):
+        for clause in ([sentence] if len(sentence) <= limit else re.split(r"(?<=[,;:—–])\s+", sentence)):
+            while len(clause) > limit:                     # one very long clause - by words
+                cut = clause.rfind(" ", 0, limit)
+                cut = cut if cut > limit // 3 else limit
+                bits.append(clause[:cut].strip())
+                clause = clause[cut:].strip()
+            if clause:
+                bits.append(clause)
+    out: list[str] = []
+    for bit in bits:                                       # glued back up to the limit
+        if out and len(out[-1]) + 1 + len(bit) <= limit:
+            out[-1] = out[-1] + " " + bit
+        else:
+            out.append(bit)
+    return out
+
+
 def _phrase_cut(text: str, *, first: bool) -> int | None:
     # 07.11 (owner): the first piece is voiced as soon as it is ready - already at a comma,
     # not waiting for the end of the sentence (live avatar only).
@@ -427,6 +455,9 @@ class VoiceSession:
         self._voice_cues = ""
         self._psy_notes = ""
         self._cost = None                      # 05.12 (owner): the talk's cost on his board (talk_cost.TalkCost)
+        if owner:
+            from telepat.observability.talk_cost import TalkCost
+            self._cost = TalkCost(session_id or "")
         self._psy_task: asyncio.Task | None = None
         self._holding = False          # 24.11: the chart's first sections are not written yet - his words wait
         self._day_waiting = False      # 29.11: he asked about his day before the chart was read - told when ready
@@ -581,6 +612,8 @@ class VoiceSession:
         if self._closed:
             return
         self._closed = True
+        if getattr(self, "_cost", None) is not None:     # 05.12: late dollars of cut-off calls still come in
+            asyncio.get_running_loop().call_later(90, self._cost.close)
         if self._paid_started is not None:
             self._paid_stopped = monotonic()
         self._audio_playback_active = False
@@ -792,9 +825,8 @@ class VoiceSession:
                 self._weather_task = asyncio.create_task(know_weather())
             # 24.11: the wait for the chart runs aside - the browser's messages (his microphone) keep flowing
             self._opening_task = asyncio.create_task(self._open_after_chart(text))
-            if self.owner and getattr(self, "_cost", None) is None:     # 05.12: the cost of the talk on his board
-                from telepat.observability.talk_cost import TalkCost
-                self._cost = TalkCost(self.session_id or "")
+            if getattr(self, "_cost", None) is not None and not message.get("resume"):   # 05.12: the talk minutes start
+                self._cost.started = monotonic()
                 asyncio.create_task(self._cost.begin())
             idle = getattr(self, "_idle_task", None)
             if idle is None or idle.done():
@@ -954,7 +986,7 @@ class VoiceSession:
 
         async def job() -> None:
             await self._send_quiet({"type": "web", "state": "search", "query": query})
-            text = await web_lookup.look_up(query)
+            text = await web_lookup.look_up(query, session_id=self.session_id)
             self._trace("web found" if text else "web nothing", (text or "")[:200])
             await self._send_quiet({"type": "web", "state": "found" if text else "none", "query": query})
             if not text and not asked:
@@ -1306,7 +1338,7 @@ class VoiceSession:
             from telepat.core import avatar_brain
             if await avatar_brain.get_brain() == "sonnet":
                 from telepat.llm import openrouter
-                self._warm_task = asyncio.create_task(openrouter.warm(owner=self.owner))
+                self._warm_task = asyncio.create_task(openrouter.warm(owner=self.owner, session_id=self.session_id))
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -1374,7 +1406,7 @@ class VoiceSession:
         if self._entry is not None and self._entry.notes:
             portrait = supervisor.section(self._entry.notes, "ПСИХОЛОГИЧЕСКИЙ ПОРТРЕТ")
         began = monotonic()
-        notes = await supervisor.read(self._dialog[-30:], portrait, self._psy_notes)
+        notes = await supervisor.read(self._dialog[-30:], portrait, self._psy_notes, session_id=self.session_id)
         took = monotonic() - began
         if notes:
             self._psy_notes = notes
@@ -1969,7 +2001,8 @@ class VoiceSession:
             async def produce() -> None:
                 if fixed is not None:                  # a ready phrase: no model, no history
                     meta["reply"] = fixed
-                    await phrases.put(fixed)
+                    for piece in _voice_pieces(fixed) or [fixed]:
+                        await phrases.put(piece)
                     await phrases.put(None)
                     return
                 buf = ""
@@ -2048,8 +2081,9 @@ class VoiceSession:
                     self._trace(f"machine said #{turn_id}", machine_said)
                     await self._send_quiet({"type": "tool", "text": "Цифры говорит машина: " + machine_said[:200]})
                     for line in lines:
-                        spoken_turn["planned"].append(line)
-                        await phrases.put(line)
+                        for piece in _voice_pieces(line):
+                            spoken_turn["planned"].append(piece)
+                            await phrases.put(piece)
                     timings["first_phrase_ms"] = round((monotonic() - heard_at) * 1000)
                     await self._send_quiet({"type": "stage", "turn_id": turn_id, "stage": "phrase",
                                             "ms": timings["first_phrase_ms"]})
@@ -2122,14 +2156,16 @@ class VoiceSession:
                             if first and not self.owner and _EMPTY_OPENER.match(phrase or ""):
                                 phrase = ""
                             if phrase and not closed:
-                                spoken_turn["planned"].append(phrase)
+                                pieces = _voice_pieces(phrase)
+                                spoken_turn["planned"].extend(pieces)
                                 if first:
                                     timings["first_phrase_ms"] = round((monotonic() - heard_at) * 1000)
                                     await self._send_quiet({"type": "stage", "turn_id": turn_id, "stage": "phrase",
                                                             "ms": timings["first_phrase_ms"]})
                                 first = False
                                 spoken_total += len(phrase)
-                                await phrases.put(phrase)
+                                for piece in pieces:
+                                    await phrases.put(piece)
                                 if spoken_total >= limit and phrase.rstrip()[-1:] in ".!?…":
                                     closed = True
                         spoken_turn["buf"] = "" if closed else to_spoken(self._numbers_quiet(     # not yet a phrase
@@ -2141,8 +2177,9 @@ class VoiceSession:
                     if not tail and first and not closed and written.strip():
                         tail = "Договорились."     # the whole answer was clichés: one short live word instead
                     if tail and not closed:
-                        spoken_turn["planned"].append(tail)
-                        await phrases.put(tail)
+                        for piece in _voice_pieces(tail):
+                            spoken_turn["planned"].append(piece)
+                            await phrases.put(piece)
                 finally:
                     if stream is not None:                 # 05.12: interrupted - the session is free at once
                         with contextlib.suppress(BaseException):
@@ -2298,6 +2335,10 @@ class VoiceSession:
                 self.user_id = meta["user_id"]
             if meta.get("session_id"):
                 self.session_id = meta["session_id"]
+                if getattr(self, "_cost", None) is not None and self._cost.session_id != self.session_id:
+                    from telepat.observability import talk_cost
+                    talk_cost._METERS[self.session_id] = self._cost
+                    self._cost.session_id = self.session_id
             if fixed is None and meta.get("reply"):
                 # 05.12 (owner): the board and the talk's history keep what the voice said - the machine's numbers
                 said = self._numbers_quiet(web_lookup.strip_marks(meta["reply"]), language)
@@ -2342,8 +2383,7 @@ class VoiceSession:
         """05.12 (owner): after each answer - what the talk has cost so far and what 10 minutes would cost."""
         try:
             await asyncio.sleep(1.5)                      # OpenRouter counts the answer's dollars a moment later
-            self._cost.session_id = self.session_id or self._cost.session_id
-            await self._cost.refresh()
+            await asyncio.sleep(1.5)                      # a cut-off call's dollars are asked by its id
             if self._entry is not None and getattr(self._entry, "cost", None):
                 self._cost.chart_usd = float(self._entry.cost or 0)
             await self._send_quiet({"type": "tool", "text": self._cost.line()})
@@ -2354,6 +2394,14 @@ class VoiceSession:
         """05.12 (owner): «мне точные цифры для сверки» - Влад asked about the hours, the houses, the ascendant, the
         Moon, the lunar day or a moment: the machine's sentences to say first. A visitor hears no numbers (none)."""
         if not self.owner or self._entry is None or getattr(self._entry, "state", "") != "ready" or not transcript:
+            return []
+        # 05.12 (owner's log 19:42: «зачем машинное он читает? это же в фоне идёт… чтобы не как попугай: машина мне
+        # дала»): the machine is never read aloud - its facts are the brain's background, its numbers come only
+        # through the labels, in the brain's own sentence
+        if os.getenv("TELEPAT_MACHINE_READOUT", "0") != "1":
+            return []
+        from telepat.astro import day_now
+        if not day_now.asks_numbers(transcript):
             return []
         if not self._turn_language().lower().startswith("ru"):
             return []

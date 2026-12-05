@@ -265,7 +265,8 @@ def render(text: str, table: dict[str, str], lead: str = "") -> tuple[str, list[
     the piece before (the live avatar voices an answer in pieces: «Асцендент у тебя в Козероге,» | «двенадцатый…»)."""
     if not text:
         return text, []
-    lead = re.split(r"[.!?…]\s", lead or "")[-1] if lead else ""
+    lead = (lead or "").rstrip()
+    lead = "" if not lead or lead[-1] in ".!?…" else re.split(r"[.!?…]\s", lead)[-1]   # a finished sentence: no lead
     notes: list[str] = []
     index = {_norm(k): v for k, v in (table or {}).items()}
     out = []
@@ -295,12 +296,14 @@ def render(text: str, table: dict[str, str], lead: str = "") -> tuple[str, list[
             out.append(" " if sentence[:1].isspace() else "")
             notes.append("фраза о небе со своими числами — не сказана")
     said = "".join(out)
+    said = re.sub(r"\b([Вв])о?\s+(?=(?:в|во)\s+(?:\S+\s+)?градус|(?:в|во)\s+\S+ом\s+(?:градус|доме))", "", said)
     if notes:                                         # what the cut left hanging: «примерно,», «Ближе внутри…»
         said = re.sub(r"\b(?:примерно|приблизительно|где-то|ориентировочно)\s*(?=[,.!?…;])", "", said, flags=re.I)
         said = re.sub(r"\b[Бб]лиже\s+(?!к\b|ко\b)", "", said)
     said = re.sub(r"\s+([,.!?…;:])", r"\1", re.sub(r"[ \t]{2,}", " ", said))
     said = re.sub(r"([,;:])\s*([,;:.!?…])", r"\2", said)
-    said = re.sub(r"(^|[.!?…]\s+)([а-яё])", lambda x: x.group(1) + x.group(2).upper(), said.strip())
+    said = re.sub(r"(^|[.!?…]\s+)([а-яё])", lambda x: x.group(1) + x.group(2).upper() if x.group(1) or not lead
+                  and not text[:1].islower() else x.group(0), said.strip())
     said = re.sub(r"^[,;:]\s*", "", said)
     return said, notes
 

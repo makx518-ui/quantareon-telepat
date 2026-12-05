@@ -2,8 +2,9 @@
 отразится на конечной цене». The cost of one live talk, counted while it goes and shown on Влад's board.
 
 What is measured, and how:
-- OpenRouter (Sonnet - the answers, the background psychologist, the summaries): the key's own spend counter
-  (openrouter.ai/api/v1/key) at the start of the talk and after each answer - the exact dollars, every call included.
+- OpenRouter (Sonnet - the answers, the background psychologist, the warm-up, look-ups): the dollars OpenRouter
+  reports for each call of this talk (usage.cost; a call cut off - asked later by its id). 05.12 (owner's log 19:43):
+  the key's spend counter counted the entry chart read a moment before the talk a second time.
 - Groq (Qwen, GPT): the tokens each answer reports × the tariff below (a second Qwen that lost the race and was
   cut off reports nothing - so Groq is «≈»).
 - Yandex voice: SpeechKit v3 bills a request of up to 250 letters; letters said ÷ 250, rounded up per phrase.
@@ -52,18 +53,44 @@ def note_tokens(session_id: str, model: str, usage) -> None:
     row[2] += max(0, int(getattr(usage, "output_tokens", 0) or 0) + int(getattr(usage, "thought_tokens", 0) or 0))
 
 
-async def openrouter_spent() -> float | None:
-    """The key's total spend so far, in dollars (None if it could not be read)."""
-    key = os.getenv("OPENROUTER_API_KEY", "").strip()
-    if not key:
-        return None
+_METERS: dict[str, "TalkCost"] = {}
+
+
+def add_openrouter(session_id: str | None, usd) -> None:
+    """The dollars OpenRouter itself reported for one call of this talk (usage.cost)."""
+    meter = _METERS.get(session_id or "")
     try:
-        async with httpx.AsyncClient(timeout=8.0) as client:
-            r = await client.get("https://openrouter.ai/api/v1/key", headers={"Authorization": "Bearer " + key})
-        data = (r.json() or {}).get("data") or {}
-        return float(data.get("usage")) if r.status_code == 200 and data.get("usage") is not None else None
-    except Exception:
-        return None
+        if meter is not None and usd is not None:
+            meter.openrouter_usd += float(usd)
+            meter.openrouter_calls += 1
+    except (TypeError, ValueError):
+        pass
+
+
+def later(session_id: str | None, generation_id: str | None) -> None:
+    """A call cut off before OpenRouter reported its cost (a race lost, the warm-up): its cost is asked by its id."""
+    if not generation_id or (session_id or "") not in _METERS:
+        return
+    try:
+        asyncio.get_running_loop().create_task(_ask(session_id or "", generation_id))
+    except RuntimeError:
+        pass
+
+
+async def _ask(session_id: str, generation_id: str) -> None:
+    key = os.getenv("OPENROUTER_API_KEY", "").strip()
+    for wait in (3, 6, 12, 24):
+        await asyncio.sleep(wait)
+        try:
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                r = await client.get("https://openrouter.ai/api/v1/generation", params={"id": generation_id},
+                                     headers={"Authorization": "Bearer " + key})
+            data = (r.json() or {}).get("data") or {}
+            if r.status_code == 200 and data.get("total_cost") is not None:
+                add_openrouter(session_id, data["total_cost"])
+                return
+        except Exception:
+            pass
 
 
 async def usd_rub() -> float:
@@ -84,24 +111,24 @@ class TalkCost:
         self.session_id = session_id
         self.started = time.monotonic()
         self.yandex_requests = 0
-        self.openrouter_start: float | None = None
-        self.openrouter_now: float | None = None
+        self.openrouter_usd = 0.0
+        self.openrouter_calls = 0
+        _METERS[session_id] = self
         self.chart_usd = 0.0
         self.rate = USD_RUB
         self._task: asyncio.Task | None = None
 
     async def begin(self) -> None:
-        self.openrouter_start = await openrouter_spent()
-        self.openrouter_now = self.openrouter_start
         self.rate = await usd_rub()
+
+    def close(self) -> None:
+        _METERS.pop(self.session_id, None)
 
     def said(self, phrase: str) -> None:
         self.yandex_requests += max(1, math.ceil(len(phrase or "") / 250))
 
     async def refresh(self) -> None:
-        now = await openrouter_spent()
-        if now is not None:
-            self.openrouter_now = now
+        return None
 
     def parts(self) -> dict:
         minutes = (time.monotonic() - self.started) / 60
@@ -109,8 +136,7 @@ class TalkCost:
         for model, (i, c, o) in (_TOKENS.get(self.session_id) or {}).items():
             pin, pout = GROQ[model]
             groq += ((i + c * 0.5) * pin + o * pout) / 1_000_000
-        openrouter = (max(0.0, self.openrouter_now - self.openrouter_start)
-                      if self.openrouter_start is not None and self.openrouter_now is not None else None)
+        openrouter = self.openrouter_usd
         return {"minutes": minutes, "openrouter": openrouter, "groq": groq,
                 "yandex_rub": self.yandex_requests * YANDEX_RUB_PER_REQUEST,
                 "deepgram": minutes * DEEPGRAM_USD_PER_MIN, "anam": minutes * ANAM_USD_PER_MIN,
