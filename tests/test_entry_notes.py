@@ -518,7 +518,7 @@ def test_sonnet_reads_the_new_shelf_by_the_owners_critique():
     assert "Говори о тенденциях и состоянии, а не о событиях" in owner
     avatar = load_prompt("avatar.md")
     # 06.12 (owner): the visitor prompt is one short text - the chart is his secret understanding, time only from the machine
-    assert "тайное понимание" in avatar and "Время и даты бери только из расчёта" in avatar and "АСТРОЛОГИЯ — ОН САМ СПРОСИЛ" in avatar
+    assert "тайное понимание" in avatar and "точное время из расчёта" in avatar and "АСТРОЛОГИЯ — ОН САМ СПРОСИЛ" in avatar
     assert not any(w in avatar for w in ("Хирон", "Венер", "[[", "машин", "Влад"))
 
 

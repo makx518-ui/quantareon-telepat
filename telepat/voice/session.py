@@ -1737,7 +1737,7 @@ class VoiceSession:
                 "НАМЕРЕНИЕ", "КАРМИЧЕСКАЯ ОСЬ", "ЛУНА", "СОЛНЦЕ", "ПЛАНЕТЫ", "НЕРВ ДНЯ", "СЦЕНАРИЙ НЕДЕЛИ")) if x)
             if astro:
                 out["astro_days"] = ("АСТРОЛОГИЯ — ОН САМ СПРОСИЛ (разбор его карты; отвечай по нему понятно и коротко, "
-                                     "без цифр, часов и дат, ничего сверх этого не придумывай; потом — к нему):\n" + astro)
+                                     "время и даты — только метками, ничего сверх этого не придумывай; потом — к нему):\n" + astro)
         days = self._entry.days_block(transcript) if self._entry.days and not visitor else ""
         if entry_notes.wants_period(transcript) and not visitor:   # 14.11: the 30 days only when he asks about them
             days = "\n\n".join(x for x in (days, self._entry.period_block()) if x)
@@ -1762,10 +1762,9 @@ class VoiceSession:
         except Exception:
             return out
         if not self.persona_owner:
-            # 05.12 (owner: «посетителю — без цифр; карта — только фон»): no labels at all, no number at all
-            note = ("НИКАКИХ ЦИФР И НИКАКОГО НЕБА ВСЛУХ: ни времени, ни дат, ни градусов, ни домов, ни планет, ни «карты» — "
-                    "время только словами («к вечеру», «завтра утром», «в ближайшие дни»). Говори о нём самом, как "
-                    "живой психолог.")
+            # 06.12 (owner: «никаких цифр надо убрать»): the visitor's brain gets the machine's labels too - asked «когда?»,
+            # it writes the label and the voice says the machine's time in words («в ночь на среду, девятого декабря»)
+            note = machine_numbers.label_list(table)
         elif self._entry is None:
             note = ("ЦИФРЫ — ТОЛЬКО ИЗ РАСЧЁТА. Карты у тебя нет — ни времени по небу, ни градусов, ни домов, ни "
                     "лунного дня, ни дат не называй, своими цифрами и словами тоже. Время сейчас — только меткой "
