@@ -6,10 +6,14 @@ on:
     branches: [claude/inspiring-thompson-1b9iwr]
     paths: ['.github/workflows/anam-avatar-image.yml']
 
+permissions:
+  contents: write
+
 jobs:
   fetch:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - name: Fetch
         env:
           ANAM_API_KEY: ${{ secrets.ANAM_API_KEY }}
@@ -38,7 +42,8 @@ jobs:
                   open(f"out/{k}.{ct.split('/')[-1].split(';')[0] or 'bin'}", "wb").write(r.read())
                   print("saved", k, ct)
           PY
-      - uses: actions/upload-artifact@v4
-        with:
-          name: avatar
-          path: out/
+      - name: Keep the pictures in the branch
+        run: |
+          mkdir -p tools/anam/card-6b1d3b16 && cp out/*.webp out/*.jpeg tools/anam/card-6b1d3b16/
+          git config user.name "github-actions" && git config user.email "github-actions@users.noreply.github.com"
+          git add tools/anam/card-6b1d3b16 && git commit -m "Картинки новой карточки Anam" && git push
