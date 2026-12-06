@@ -4,16 +4,23 @@ appears. Approved set (docs/LIVE_AVATAR_PLAN.md, section 9): no words of gender,
 from __future__ import annotations
 
 import os
-import random
 
 OWNER_OPENER = os.getenv("TELEPAT_AVATAR_OWNER_OPENER", "Привет, Влад. Я на месте — продолжаем тесты?")
+# 06.12 (owner): three greetings from the greeting clip, in turn - first, second, third, again the first. No words of
+# gender (a visitor may be a woman). Their voice (Ermil) is made in advance, so they sound the moment he appears.
 OPENERS = [
-    "Рад тебя видеть. Что привело тебя сегодня?",
-    "Здравствуй. Расскажи, что тебя сейчас волнует.",
-    "Привет. Что у тебя сегодня на душе?",
-    "Здравствуй. Устраивайся поудобнее — о чём хочешь поговорить?",
-    "Привет. Что для тебя сейчас важнее всего?",
+    "Приветствую тебя, путник! Я Квантареон. Рад, что ты здесь, у моего огонька. Здесь можно говорить открыто. "
+    "С чего начнём?",
+    "Приветствую тебя, путник! Я Квантареон. Неважно, кто ты и с чем ты пришёл, — здесь можно говорить открыто. "
+    "Спрашивай, что тебя волнует.",
+    "Приветствую тебя, путник! Я Квантареон. Здесь можно говорить открыто — о самом личном и сокровенном. "
+    "С чего начнём?",
 ]
+# 05.12/06.12 (owner): short live words while the brain thinks - in turn; their voice is made in advance too
+FILLERS = [w.strip() for w in os.getenv(
+    "TELEPAT_FILLERS", "Так, секунду.|Сейчас, дай подумать.|Хм, сейчас скажу.|Секунду.|Дай соберусь с мыслью.").split("|")
+    if w.strip()]
+_turn = {"n": 0}                    # the greetings go in turn for everyone: 1, 2, 3, 1, ...
 _last: dict[str, str] = {}          # the last opener per visitor - never the same twice in a row
 
 
@@ -40,10 +47,9 @@ def pick(*, owner: bool, user_id: str | None, minutes: int | None = None, name: 
                                    name=(", " + name) if name else "")
     if owner:
         return OWNER_OPENER
-    key = user_id or ""
-    choices = [o for o in OPENERS if o != _last.get(key)] or OPENERS
-    text = random.choice(choices)
-    _last[key] = text
+    text = OPENERS[_turn["n"] % len(OPENERS)]
+    _turn["n"] += 1
+    _last[user_id or ""] = text
     return text
 
 
@@ -75,7 +81,7 @@ async def prepare_voices(sample_rate_hertz: int = 24000) -> None:
         if not yandex_tts.configured:
             return
         async with httpx.AsyncClient(timeout=30.0) as client:
-            for text in [OWNER_OPENER, THINK_PHRASE, *OPENERS]:
+            for text in [OWNER_OPENER, THINK_PHRASE, *OPENERS, *FILLERS]:
                 phrase = to_spoken(text)
                 if phrase in _voices:
                     continue

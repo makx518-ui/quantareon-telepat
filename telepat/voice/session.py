@@ -276,9 +276,7 @@ def voice_cues(text: str, seconds: float, history: list[str]) -> str:
 
 # 15.11: an empty opener with nothing in it («Слушаю тебя.», «Я слышу тебя.», «Слушаю вас»)
 # 05.12 (owner): short live words while the brain thinks - in turn, not the same twice in a row
-FILLERS = [w.strip() for w in os.getenv(
-    "TELEPAT_FILLERS", "Так, секунду.|Сейчас, дай подумать.|Хм, сейчас скажу.|Секунду.|Дай соберусь с мыслью.").split("|")
-    if w.strip()]
+FILLERS = openers.FILLERS
 
 
 def _next_filler(session) -> str:
@@ -2354,7 +2352,7 @@ class VoiceSession:
 
             async def make_voice(phrase: str, out: asyncio.Queue) -> None:
                 try:
-                    ready = openers.voice_of(phrase) if fixed is not None else None
+                    ready = openers.voice_of(phrase) if (fixed is not None or phrase == spoken_turn.get("filler")) else None
                     if ready:
                         async for chunk in _replay(ready):
                             await out.put(chunk)
