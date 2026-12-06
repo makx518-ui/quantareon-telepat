@@ -90,7 +90,11 @@ async def check() -> dict:
             text, cost, err = "", 0.0, ""
             asked, first = time.time(), None
             async with client.stream("POST", prov.endpoint, headers=prov._headers(), json=body) as r:
+                if r.status_code != 200:
+                    err = f"HTTP {r.status_code}: " + (await r.aread()).decode("utf-8", "replace")[:400]
                 async for ln in r.aiter_lines():
+                    if ln and not ln.startswith(("data:", ":")) and not err:
+                        err = ln[:300]
                     if not ln.startswith("data:") or ln[5:].strip() == "[DONE]":
                         continue
                     try:
