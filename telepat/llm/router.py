@@ -331,9 +331,10 @@ async def _race_stream_impl(router: "LLMRouter", context: ContextPacket, meta: d
         second_after = float(os.getenv("TELEPAT_AVATAR_QWEN_SECOND_AFTER", "2.0"))
         gpt_after = float(os.getenv("TELEPAT_AVATAR_QWEN_HEDGE_AFTER", "5.0"))
     else:
-        # 06.12 (owner): Haiku silent 1.5 s -> GPT-120 on Groq (another service) at once; a second Haiku after 3 s
-        second_after = float(os.getenv("TELEPAT_AVATAR_SONNET_SECOND_AFTER", "3.0"))
-        gpt_after = float(os.getenv("TELEPAT_AVATAR_HEDGE_AFTER", "1.5"))
+        # 06.12 (owner): «второй Хайку через 2 секунды; если и он не сработал — сразу GPT на Groq»: Haiku silent 2 s ->
+        # a second Haiku on other servers; both silent at 4 s (or both failed earlier) -> GPT-120 on Groq
+        second_after = float(os.getenv("TELEPAT_AVATAR_SONNET_SECOND_AFTER", "2.0"))
+        gpt_after = float(os.getenv("TELEPAT_AVATAR_HEDGE_AFTER", "4.0"))
     give_up = float(os.getenv("TELEPAT_AVATAR_RACE_GIVE_UP", "14.0"))
     sonnet = router.get(first)
     if sonnet is None or not sonnet.configured:
