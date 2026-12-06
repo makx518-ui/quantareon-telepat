@@ -1,4 +1,4 @@
-name: Reader probe (5 charts, encrypted)
+name: Reader probe (5 charts, encrypted) v2
 
 on:
   push:

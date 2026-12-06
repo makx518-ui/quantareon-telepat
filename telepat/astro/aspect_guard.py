@@ -132,6 +132,62 @@ def _aspect_of(aspects: list[dict], a: str, b: str) -> dict | None:
     return next((x for x in aspects if frozenset((x["a"], x["b"])) == pair), None)
 
 
+_T_SQUARE = re.compile(r"т-образн|тау-?\s*квадрат|т-?\s*квадрат|\bтау\b", re.I)
+
+
+def basis_ties(basis: str) -> list[tuple[str, str | None, str, str | None]]:
+    """(the words, point, point, aspect or None) for every tie «Основание» names:
+    «квадрат Венеры к асценденту и Плутону» -> Венера–ASC, Венера–Плутон (the points before «к» tie to those after it);
+    «квадрат Марса и Урана» -> Марс–Уран; «квадрат Плутона и трин к середине неба» -> two aspects of the point the line
+    is about (the last point named before: «асцендент во Льве, …»); «Сатурн в падении, оппозиция Белой Луны» ->
+    Сатурн–Белая Луна; «квадрат и оппозиция Чёрной Луны и Сатурна» - two aspect words for two points: only that some
+    aspect ties them (None). A T-square is a figure, not one aspect - skipped."""
+    out: list[tuple] = []
+    last = None                                         # the point the line spoke of most recently
+    first = (mentions(basis) or [None])[0]               # the point the line is about
+    for clause in re.split(r"[,;]", basis or ""):
+        names_here = mentions(clause)
+        if _T_SQUARE.search(clause):
+            last = names_here[-1] if names_here else last
+            continue
+        kinds = [k for w, k in _KIND_WORDS.items() if w in clause.lower()]
+        pieces = [clause]
+        bits = re.split(r"\s+и\s+", clause)
+        if len(kinds) > 1 and len(bits) > 1 and all(
+                any(w in b.lower() for w in _KIND_WORDS) and mentions(b) for b in bits):
+            pieces = bits                               # «квадрат Плутона и трин к середине неба»
+        for piece in pieces:
+            low = piece.lower()
+            found = [k for w, k in _KIND_WORDS.items() if w in low]
+            names = mentions(piece)
+            if not found:
+                last = names[-1] if names else last
+                continue
+            kind = found[0] if len(found) == 1 else None
+            to = re.search(r"\sк\s+(.+)$", piece)
+            if to and mentions(to.group(1)):
+                targets = mentions(to.group(1))
+                subjects = [n for n in mentions(piece[:to.start()]) if n not in targets]
+                if subjects:
+                    for a in subjects:
+                        for b in targets:
+                            out.append((piece.strip(), a, b, kind))
+                else:
+                    cands = [c for c in dict.fromkeys([last, first]) if c]
+                    for b in targets:
+                        if [c for c in cands if c != b]:
+                            out.append((piece.strip(), [c for c in cands if c != b], b, kind))
+            elif len(names) >= 2:
+                out.append((piece.strip(), names[0], names[1], kind))
+            elif len(names) == 1 and (last or first):
+                cands = [c for c in dict.fromkeys([last, first]) if c and c != names[0]]
+                if cands:
+                    out.append((piece.strip(), cands, names[0], kind))
+            if names:
+                last = last if (len(names) == 1 and not to) else names[-1] if not to else last
+    return out
+
+
 def _sections(notes: str) -> list[tuple[str, str]]:
     parts = re.split(r"^##\s+(.+?)\s*$", notes or "", flags=re.M)
     return [(parts[i].strip(), parts[i + 1]) for i in range(1, len(parts) - 1, 2)]
@@ -148,19 +204,25 @@ def check(notes: str, aspects: list[dict]) -> dict[str, list[str]]:
         m = re.search(r"\*\*Основание:\*\*(.*)", body)
         if m:
             basis = m.group(1)
-        # 1) «Основание»: an aspect word with two points in the same clause
-        for clause in re.split(r"[,;]", basis):
-            low = clause.lower()
-            kind = next((k for w, k in _KIND_WORDS.items() if w in low), None)
-            names = mentions(clause)
-            if kind and len(names) >= 2:
-                a, b = names[0], names[1]
-                real = _aspect_of(aspects, a, b)
-                if real is None:
-                    errs.append(f"в «Основании» «{clause.strip()}»: у машины между {_ru(a)} и {_ru(b)} аспекта нет")
-                elif real["kind"] != kind:
-                    errs.append(f"в «Основании» «{clause.strip()}»: у машины между {_ru(a)} и {_ru(b)} не {kind}, "
-                                f"а {real['kind']} ({KINDS[real['kind']]})")
+        # 1) «Основание»: every aspect it names, with the two points it ties
+        anchors = list(SECTION_POINTS.get(title, ()))[:2]
+        for clause, a, b, kind in basis_ties(basis):
+            if isinstance(a, list):           # «секстиль Урана» after «асцендент…, управитель Солнце…»: whose?
+                cands = [c for c in dict.fromkeys(a + anchors) if c != b]
+                fits = [c for c in cands if (x := _aspect_of(aspects, c, b)) and (not kind or x["kind"] == kind)]
+                if fits:
+                    continue
+                near = next((c for c in cands if _aspect_of(aspects, c, b)), None)
+                a = near or (cands[0] if cands else None)
+                if a is None:
+                    continue
+            real = _aspect_of(aspects, a, b)
+            if real is None:
+                errs.append(f"в «Основании» «{clause}»: у машины между {_ru(a)} и {_ru(b)} аспекта нет")
+            elif kind and real["kind"] != kind and not (kind == "квадрат" and _T_SQUARE.search(clause)
+                                                and real["kind"] in ("квадрат", "оппозиция")):
+                errs.append(f"в «Основании» «{clause}»: у машины между {_ru(a)} и {_ru(b)} не {kind}, "
+                            f"а {real['kind']} ({KINDS[real['kind']]})")
         # 2) the text: two points tied by words of strife or of help
         text = body.replace(m.group(0), "") if m else body
         for sentence in re.split(r"(?<=[.!?…])\s+", text):
@@ -187,12 +249,18 @@ def check(notes: str, aspects: list[dict]) -> dict[str, list[str]]:
 
 
 def drop_wrong_sentences(notes: str, errors: dict[str, list[str]]) -> str:
-    """The last resort after a rewrite that is still wrong: the wrong sentences are taken out of the notes."""
+    """The last resort after a rewrite that is still wrong: the wrong sentences (and the wrong pieces of «Основание»)
+    are taken out of the notes."""
     out = notes
     for errs in errors.values():
         for e in errs:
+            b = re.match(r"в «Основании» «(.+?)»: ", e)
+            if b:
+                piece = b.group(1)
+                out = re.sub(r"(,\s*|\s+и\s+)?" + re.escape(piece), "", out, count=1)
+                continue
             m = re.match(r"«(.+?)»: ", e)
-            if m and not e.startswith("в «Основании»"):
+            if m:
                 piece = m.group(1)
                 idx = out.find(piece)
                 if idx >= 0:
