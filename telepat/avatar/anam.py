@@ -43,6 +43,7 @@ WIDE_AVATAR_ID = "eea104cb-a45b-465e-9795-ba5a7641ec93"
 # On 28.11 all the older avatars above were deleted in Anam (their IDs stay here only as history).
 # 02.12 (owner): the same source and framing, with the collar lettering removed.
 STARS_AVATAR_ID = "b7fe83ac-b72e-473b-85fc-02129561f163"
+OWNER_STARS_AVATAR_ID = "6b1d3b16-5ddd-4b45-91ec-d4d460cc9724"
 LOOKS = {"stars": STARS_AVATAR_ID, "default": DEFAULT_AVATAR_ID, "calm": CALM_AVATAR_ID, "green": GREEN_AVATAR_ID, "green-wide": GREEN_WIDE_AVATAR_ID,
          "green-clean": GREEN_CLEAN_AVATAR_ID, "natural": NATURAL_AVATAR_ID, "wide": WIDE_AVATAR_ID}
 DEFAULT_MODEL = "cara-4"
@@ -59,7 +60,9 @@ def configured() -> bool:
     return bool(api_key())
 
 
-def avatar_for(look: str | None) -> str:
+def avatar_for(look: str | None, *, owner: bool = False) -> str:
+    if owner and look == "stars":
+        return OWNER_STARS_AVATAR_ID
     if look and look in LOOKS and look != "default":
         return os.getenv("TELEPAT_ANAM_AVATAR_ID_" + look.upper().replace("-", "_"), LOOKS[look])
     return os.getenv("TELEPAT_ANAM_AVATAR_ID", DEFAULT_AVATAR_ID)
@@ -107,10 +110,10 @@ def calm_face_notes(expressivity: float | None = None) -> dict:
 
 
 def session_token_request(look: str | None = None, notes: str | None = None,
-                          expressivity: float | None = None) -> dict:
+                          expressivity: float | None = None, *, owner: bool = False) -> dict:
     recording = os.getenv("TELEPAT_ANAM_RECORDING", "1").strip().lower() not in {"0", "false", "no"}
     persona = {
-        "avatarId": avatar_for(look),
+        "avatarId": avatar_for(look, owner=owner),
         "avatarModel": os.getenv("TELEPAT_ANAM_MODEL", DEFAULT_MODEL),
         "enableAudioPassthrough": True,
     }
@@ -130,11 +133,11 @@ def session_token_request(look: str | None = None, notes: str | None = None,
 
 
 async def create_session_token(look: str | None = None, notes: str | None = None,
-                               expressivity: float | None = None) -> dict:
+                               expressivity: float | None = None, *, owner: bool = False) -> dict:
     key = api_key()
     if not key:
         raise RuntimeError("ANAM_API_KEY is not configured")
-    body = session_token_request(look, notes, expressivity)
+    body = session_token_request(look, notes, expressivity, owner=owner)
     async with httpx.AsyncClient(timeout=20.0) as client:
         response = await client.post(
             f"{API}/auth/session-token",
