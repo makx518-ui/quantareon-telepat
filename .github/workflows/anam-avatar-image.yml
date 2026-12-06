@@ -1,0 +1,18 @@
+name: OpenRouter - prices (read only)
+
+on:
+  push:
+    branches: [claude/inspiring-thompson-1b9iwr]
+    paths: ['.github/workflows/anam-avatar-image.yml']
+
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          curl -s https://openrouter.ai/api/v1/models | python3 -c "
+          import json,sys
+          for m in json.load(sys.stdin)['data']:
+              if m['id'].startswith('anthropic/claude-') and ('5.5' in m['id'] or '5' in m['id'].split('-')[-1]):
+                  p=m['pricing']; print('PR', m['id'], 'in', float(p['prompt'])*1e6, 'out', float(p['completion'])*1e6, 'cache_read', float(p.get('input_cache_read') or 0)*1e6, 'cache_write', float(p.get('input_cache_write') or 0)*1e6)
+          "
