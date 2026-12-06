@@ -988,6 +988,7 @@ def test_voice_cues_hear_pace_absolutes_and_returns() -> None:
 
 
 def test_the_talk_waits_for_the_whole_chart_and_the_clock_moves(monkeypatch) -> None:
+    monkeypatch.setenv("TELEPAT_WAIT_FOR_CHART", "1")   # 06.12: the wait is off by default, its rule kept
     """24.11 (owner): the avatar starts when intention, karma and Moon are written; the paid time starts then."""
     import telepat.voice.session as voice_session
     from datetime import datetime, timedelta, timezone
@@ -1037,7 +1038,8 @@ def test_a_ready_chart_does_not_wait() -> None:
     assert not [m for m in websocket.messages if m.get("type") == "chart_wait"]
 
 
-def test_half_a_chart_is_not_enough() -> None:
+def test_half_a_chart_is_not_enough(monkeypatch) -> None:
+    monkeypatch.setenv("TELEPAT_WAIT_FOR_CHART", "1")   # 06.12: the wait is off by default, its rule kept
     """30.11 (owner): with half a chart the avatar talked nonsense - he waits for the whole one."""
     class Chart:
         state, done = "reading", 6
@@ -1097,3 +1099,21 @@ def test_his_new_words_win_over_the_resume(monkeypatch) -> None:
         await asyncio.wait_for(watcher, timeout=2)
     asyncio.run(run())
     assert said == []
+
+
+
+def test_the_avatar_does_not_wait_for_the_chart_by_default() -> None:
+    # 06.12 (owner: no «Ожидайте»): the greeting goes at once, the chart is read meanwhile
+    import asyncio
+    from types import SimpleNamespace
+    from telepat.voice.session import VoiceSession
+    v = object.__new__(VoiceSession)
+    v._entry = SimpleNamespace(state="reading")
+    v._closed = False
+    sent = []
+
+    async def send(m):
+        sent.append(m)
+    v._send_quiet = send
+    asyncio.run(asyncio.wait_for(v._wait_for_chart_start(), 1.0))
+    assert sent == []

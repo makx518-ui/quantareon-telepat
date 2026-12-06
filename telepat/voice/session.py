@@ -1462,6 +1462,10 @@ class VoiceSession:
         chart = self._entry
         if chart is None or chart.state in ("ready", "failed"):
             return
+        # 06.12 (owner: «убрать всю старую хуйню», no «Ожидайте»): the avatar greets at once; Haiku reads the chart
+        # meanwhile (~45 s) and the understanding of him joins the talk when it is ready. TELEPAT_WAIT_FOR_CHART=1 - wait.
+        if os.getenv("TELEPAT_WAIT_FOR_CHART", "0") != "1":
+            return
         self._holding = True
         began = monotonic()
         await self._send_quiet({"type": "chart_wait", "state": "start"})
