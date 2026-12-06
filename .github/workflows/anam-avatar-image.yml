@@ -1,49 +1,33 @@
-name: Anam - fetch avatar image (read only)
+name: Anam - list personas (read only)
 
-# Downloads the reference picture of the owner's new Anam card, so the site's star scene can lay it under the video.
 on:
   push:
     branches: [claude/inspiring-thompson-1b9iwr]
     paths: ['.github/workflows/anam-avatar-image.yml']
 
-permissions:
-  contents: write
-
 jobs:
-  fetch:
+  list:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Fetch
+      - name: List
         env:
           ANAM_API_KEY: ${{ secrets.ANAM_API_KEY }}
         run: |
-          mkdir out
           python3 - <<'PY'
-          import json, os, urllib.request, urllib.error
+          import json, os, urllib.request
           key = os.environ.get("ANAM_API_KEY", "").strip().strip('"').strip("'")
           if key.startswith("ANAM_API_KEY="):
               key = key.split("=", 1)[1].strip()
-          req = urllib.request.Request("https://api.anam.ai/v1/avatars/6b1d3b16-5ddd-4b45-91ec-d4d460cc9724",
-                                       headers={"Authorization": f"Bearer {key}"})
-          data = json.load(urllib.request.urlopen(req, timeout=60))
-          print({k: (v if not isinstance(v, str) or len(v) < 60 else v[:60] + "...") for k, v in data.items()})
-          for k, v in data.items():
-              if isinstance(v, str) and v.startswith("http") and ("image" in k.lower() or "video" in k.lower()):
-                  r = None
-                  for h in ({"User-Agent": "Mozilla/5.0"}, {"User-Agent": "Mozilla/5.0", "Authorization": f"Bearer {key}"}):
-                      try:
-                          r = urllib.request.urlopen(urllib.request.Request(v, headers=h), timeout=120); break
-                      except urllib.error.HTTPError as e:
-                          print(k, "HTTP", e.code, e.read()[:300])
-                  if r is None:
-                      continue
-                  ct = r.headers.get("Content-Type", "")
-                  open(f"out/{k}.{ct.split('/')[-1].split(';')[0] or 'bin'}", "wb").write(r.read())
-                  print("saved", k, ct)
+          def get(u):
+              return json.load(urllib.request.urlopen(urllib.request.Request("https://api.anam.ai/v1" + u, headers={"Authorization": f"Bearer {key}"}), timeout=60))
+          data = get("/personas?perPage=100")
+          items = data.get("data", data) if isinstance(data, dict) else data
+          for p in items:
+              d = get("/personas/" + p["id"])
+              av = (d.get("avatar") or {}); vo = (d.get("voice") or {}); llm = (d.get("llm") or d.get("brain") or {})
+              print("PERSONA", d.get("id"), "|", d.get("name"), "| created", d.get("createdAt"), "| updated", d.get("updatedAt"),
+                    "| avatar", av.get("id") or d.get("avatarId"), av.get("displayName"),
+                    "| voice", vo.get("displayName") or vo.get("name") or d.get("voiceId"),
+                    "| llm", llm.get("displayName") or llm.get("name") or d.get("llmId"),
+                    "| keys", sorted(d.keys()))
           PY
-      - name: Keep the pictures in the branch
-        run: |
-          mkdir -p tools/anam/card-6b1d3b16 && cp out/*.webp out/*.jpeg tools/anam/card-6b1d3b16/
-          git config user.name "github-actions" && git config user.email "github-actions@users.noreply.github.com"
-          git add tools/anam/card-6b1d3b16 && git commit -m "Картинки новой карточки Anam" && git push
