@@ -1,0 +1,39 @@
+name: Reader probe (5 charts, encrypted)
+
+on:
+  push:
+    branches: [claude/inspiring-thompson-1b9iwr]
+    paths: ['.github/workflows/anam-avatar-image.yml']
+
+permissions:
+  contents: write
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install "modal>=1.6,<2"
+      - name: Normalize Modal auth
+        shell: bash
+        run: |
+          CLEAN_ID="$(printf '%s' "$MODAL_TOKEN_ID" | grep -oE 'ak-[A-Za-z0-9]+' | head -n1)"
+          CLEAN_SECRET="$(printf '%s' "$MODAL_TOKEN_SECRET" | grep -oE 'as-[A-Za-z0-9]+' | head -n1)"
+          echo "::add-mask::$CLEAN_ID"; echo "::add-mask::$CLEAN_SECRET"
+          echo "MODAL_TOKEN_ID=$CLEAN_ID" >> "$GITHUB_ENV"
+          echo "MODAL_TOKEN_SECRET=$CLEAN_SECRET" >> "$GITHUB_ENV"
+      - run: python -m modal run deploy/reader_probe.py
+      - name: Encrypt and keep
+        run: |
+          openssl rand -out k.bin 32
+          openssl enc -aes-256-cbc -pbkdf2 -in probe.json -out tools/rec/probe.enc -pass file:k.bin
+          openssl pkeyutl -encrypt -certin -inkey tools/rec/rec.crt -in k.bin -out tools/rec/probe.key
+          rm -f k.bin probe.json
+          git config user.name github-actions && git config user.email github-actions@users.noreply.github.com
+          git add tools/rec/probe.enc tools/rec/probe.key && git commit -m "encrypted probe" && git push
