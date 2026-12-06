@@ -1058,6 +1058,8 @@ def _day_date(day: dict) -> date | None:
 def reader_brief(notes: str) -> str:
     """06.12 (owner): what the avatar is given from the reader - the «Суть» of every section in plain words and the
     psychological portrait whole; the «Основание» lines (the sky's words) only when he asks about astrology."""
+    if not _section(notes, "ОТКУДА И КУДА"):           # an old reading (Sonnet, 13 sections) - its own brief
+        return ""
     rows = []
     for title in READER_SECTIONS[:-1]:
         part = _section(notes, title)

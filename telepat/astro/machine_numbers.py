@@ -294,9 +294,9 @@ def _word_labels(facts: dict, entry, zone, lunar_till: str, now: datetime, event
         dd, mo = int(d[:2]), int(d[3:])
         out[f"дата {d}"] = f"{_ord_word(dd, 'gen')} {_MONTHS_GEN[mo - 1]}"
     for e in events:
-        out[e["kind"]] = (f"{_ord_word(e['at'].day, 'gen')} {_MONTHS_GEN[e['at'].month - 1]} "
-                          f"{day_now.part_word(e['at'])}, в {_ord_word(e['house'] or 0, 'prep')} доме корня "
-                          f"({e['theme']})")
+        # 06.12 (probe: «девятого декабря ночью, в девятом доме корня (дальний путь…)» was said aloud): a visitor hears
+        # only the day and the part of the day; the house and its theme stay with the brain's reading
+        out[e["kind"]] = f"{_ord_word(e['at'].day, 'gen')} {_MONTHS_GEN[e['at'].month - 1]} {day_now.part_word(e['at'])}"
     return out
 
 
