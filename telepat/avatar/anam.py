@@ -42,8 +42,7 @@ WIDE_AVATAR_ID = "eea104cb-a45b-465e-9795-ba5a7641ec93"
 # The site draws its twinkling stars and the circling zodiac figures over the sky (cabinet-avatar-stars.js).
 # On 28.11 all the older avatars above were deleted in Anam (their IDs stay here only as history).
 # 02.12 (owner): the same source and framing, with the collar lettering removed.
-STARS_AVATAR_ID = "e56aed6d-635e-40b8-b24e-5cef4a360ad6"   # 06.12 (owner): b7fe83ac re-made from the same picture and settings (Codex had deleted it)
-OWNER_STARS_AVATAR_ID = "6b1d3b16-5ddd-4b45-91ec-d4d460cc9724"
+STARS_AVATAR_ID = "e56aed6d-635e-40b8-b24e-5cef4a360ad6"   # 06.12: b7fe83ac (deleted in Anam) re-made from the same picture and settings
 LOOKS = {"stars": STARS_AVATAR_ID, "default": DEFAULT_AVATAR_ID, "calm": CALM_AVATAR_ID, "green": GREEN_AVATAR_ID, "green-wide": GREEN_WIDE_AVATAR_ID,
          "green-clean": GREEN_CLEAN_AVATAR_ID, "natural": NATURAL_AVATAR_ID, "wide": WIDE_AVATAR_ID}
 DEFAULT_MODEL = "cara-4"
@@ -60,9 +59,7 @@ def configured() -> bool:
     return bool(api_key())
 
 
-def avatar_for(look: str | None, *, owner: bool = False) -> str:
-    if look == "stars":                       # 06.12 (owner): the old card back for everyone (Codex's new card 6b1d3b16 not used)
-        return STARS_AVATAR_ID
+def avatar_for(look: str | None) -> str:
     if look and look in LOOKS and look != "default":
         return os.getenv("TELEPAT_ANAM_AVATAR_ID_" + look.upper().replace("-", "_"), LOOKS[look])
     return os.getenv("TELEPAT_ANAM_AVATAR_ID", DEFAULT_AVATAR_ID)
@@ -82,7 +79,7 @@ STILL_BODY_NOTES = {
         "While listening you sit perfectly still in the armchair, back and shoulders pressed against the "
         "backrest, chest and shoulders motionless. Only small natural movements of the head and eyes, "
         "occasional slow blinks and a calm attentive face. No swaying, no leaning, no shoulder movement."),
-    "expressivity": 0.0,                      # 06.12 (owner): zero everywhere
+    "expressivity": 0.3,
 }
 
 
@@ -104,22 +101,22 @@ CALM_EXPRESSIVITY = 0.0       # 02.12 (owner): use zero expressivity for the cal
 
 
 def calm_face_notes(expressivity: float | None = None) -> dict:
-    value = CALM_EXPRESSIVITY                 # 06.12 (owner): expressivity 0 everywhere, no page can raise it
+    value = CALM_EXPRESSIVITY if expressivity is None else max(0.0, min(1.0, float(expressivity)))
     return {"customStylePrompt": CALM_FACE_SPEAKING, "customIdlingStylePrompt": CALM_FACE_IDLE,
             "expressivity": value}
 
 
 def session_token_request(look: str | None = None, notes: str | None = None,
-                          expressivity: float | None = None, *, owner: bool = False) -> dict:
+                          expressivity: float | None = None) -> dict:
     recording = os.getenv("TELEPAT_ANAM_RECORDING", "1").strip().lower() not in {"0", "false", "no"}
     persona = {
-        "avatarId": avatar_for(look, owner=owner),
+        "avatarId": avatar_for(look),
         "avatarModel": os.getenv("TELEPAT_ANAM_MODEL", DEFAULT_MODEL),
         "enableAudioPassthrough": True,
     }
     if os.getenv("TELEPAT_ANAM_STILL_BODY", "0").strip().lower() not in {"0", "false", "no"}:
         persona["directorNotes"] = dict(STILL_BODY_NOTES)
-    if notes == "calm" or look == "stars":     # 06.12 (owner): the calm face, expressivity 0, always on the new card
+    if notes == "calm":
         persona["directorNotes"] = calm_face_notes(expressivity)
     return {
         "personaConfig": persona,
@@ -133,11 +130,11 @@ def session_token_request(look: str | None = None, notes: str | None = None,
 
 
 async def create_session_token(look: str | None = None, notes: str | None = None,
-                               expressivity: float | None = None, *, owner: bool = False) -> dict:
+                               expressivity: float | None = None) -> dict:
     key = api_key()
     if not key:
         raise RuntimeError("ANAM_API_KEY is not configured")
-    body = session_token_request(look, notes, expressivity, owner=owner)
+    body = session_token_request(look, notes, expressivity)
     async with httpx.AsyncClient(timeout=20.0) as client:
         response = await client.post(
             f"{API}/auth/session-token",
