@@ -1,0 +1,36 @@
+name: Anam - list sessions (read only)
+
+on:
+  push:
+    branches: [claude/inspiring-thompson-1b9iwr]
+    paths: ['.github/workflows/anam-avatar-image.yml']
+
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    steps:
+      - name: List
+        env:
+          ANAM_API_KEY: ${{ secrets.ANAM_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.error
+          key = os.environ.get("ANAM_API_KEY", "").strip().strip('"').strip("'")
+          if key.startswith("ANAM_API_KEY="):
+              key = key.split("=", 1)[1].strip()
+          def get(u):
+              try:
+                  return json.load(urllib.request.urlopen(urllib.request.Request("https://api.anam.ai/v1" + u, headers={"Authorization": f"Bearer {key}"}), timeout=60))
+              except urllib.error.HTTPError as e:
+                  return {"HTTP": e.code, "body": e.read()[:200].decode("utf8", "ignore")}
+          data = get("/sessions?perPage=25")
+          items = data.get("data", data) if isinstance(data, dict) else data
+          if not isinstance(items, list):
+              print("RAW", str(data)[:500]); raise SystemExit
+          def short(v):
+              if isinstance(v, str) and v.startswith("http"): return "<url>"
+              if isinstance(v, dict): return {k: short(x) for k, x in v.items() if k not in ("customStylePrompt", "customIdlingStylePrompt", "systemPrompt")}
+              return v
+          for s in items:
+              print("S", json.dumps(short(s), ensure_ascii=False)[:900])
+          PY
