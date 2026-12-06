@@ -2828,7 +2828,7 @@ class VoiceSession:
             if getattr(self, "_cost", None) is not None:
                 self._cost.said(piece)
             async for chunk in yandex_tts.stream_lpcm(piece, language=language, sample_rate_hertz=PCM_SAMPLE_RATE,
-                                                      client=client):
+                                                      client=client, pitch_shift=openers.pitch_for(phrase)):
                 await out.put(chunk)
 
     async def _send_turn_error(self, stage: str, message: str, turn_id: int) -> None:

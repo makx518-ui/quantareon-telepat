@@ -53,8 +53,21 @@ def pick(*, owner: bool, user_id: str | None, minutes: int | None = None, name: 
 # 09.11 (owner's test): the opener came 2 s after he appeared - he spoke first. The voice of the
 # ready phrases is made once per server, in advance (while the greeting clip plays), and replayed.
 THINK_PHRASE = os.getenv("TELEPAT_AVATAR_THINK_PHRASE", "Я рядом. Продолжай, когда захочешь.")
+# 06.12 (owner: «первый - это естественный его голос… поставь 81 Гц»): on these solemn greetings Ermil sinks to
+# 66-77 Hz and sounds rough; each greeting gets its own lift (measured) so it sits at his natural ~81 Hz, as the old
+# «Привет, Влад…» did. Answers keep the usual -4.
+GREETING_PITCH = dict(zip(OPENERS, (9, 6, 4)))
 _voices: dict[str, list[bytes]] = {}
 _preparing = False
+
+
+def pitch_for(text: str) -> int | None:
+    from .speech_text import to_spoken
+
+    for greeting, pitch in GREETING_PITCH.items():
+        if text in (greeting, to_spoken(greeting)):
+            return pitch
+    return None
 
 
 def voice_of(text: str) -> list[bytes] | None:
@@ -84,7 +97,8 @@ async def prepare_voices(sample_rate_hertz: int = 24000) -> None:
                     continue
                 try:
                     chunks = [c async for c in yandex_tts.stream_lpcm(
-                        phrase, language="ru", sample_rate_hertz=sample_rate_hertz, client=client) if c]
+                        phrase, language="ru", sample_rate_hertz=sample_rate_hertz, client=client,
+                        pitch_shift=pitch_for(text)) if c]
                 except Exception:
                     continue
                 if chunks:
