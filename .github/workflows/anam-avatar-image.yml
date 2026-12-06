@@ -26,9 +26,10 @@ jobs:
           print({k: (v if not isinstance(v, str) or len(v) < 60 else v[:60] + "...") for k, v in data.items()})
           for k, v in data.items():
               if isinstance(v, str) and v.startswith("http") and ("image" in k.lower() or "video" in k.lower()):
-                  ext = v.split("?")[0].rsplit(".", 1)[-1][:5]
-                  open(f"out/{k}.{ext}", "wb").write(urllib.request.urlopen(v, timeout=120).read())
-                  print("saved", k)
+                  r = urllib.request.urlopen(urllib.request.Request(v, headers={"Authorization": f"Bearer {key}"}), timeout=120)
+                  ct = r.headers.get("Content-Type", "")
+                  open(f"out/{k}.{ct.split('/')[-1].split(';')[0] or 'bin'}", "wb").write(r.read())
+                  print("saved", k, ct)
           PY
       - uses: actions/upload-artifact@v4
         with:
