@@ -818,7 +818,10 @@ class VoiceSession:
                     await self._send_quiet({"type": "error", "stage": "pass", "message": exc.reason})
                     await self.close()
                     return
-                text, self._paid_farewell = openers.PAID_PHRASES[variant]
+                # 06.12 (owner): «аватар выходит — одно из этих трёх приветствий», for the paying visitor too;
+                # the farewell stays the paired one
+                text = openers.pick(owner=False, user_id=self.user_id)
+                self._paid_farewell = openers.PAID_PHRASES[variant][1]
             else:
                 text = openers.pick(owner=self.persona_owner, user_id=self.user_id,
                                     minutes=self.talk_minutes if self.talk_until is not None else None,
@@ -1681,10 +1684,10 @@ class VoiceSession:
         await self._send_quiet({"type": "paid_clock", "left": self._paid_seconds})
 
     def _clock_tail(self) -> str:
+        name = f" Имя: {self.talk_name}." if self.talk_name else ""      # 06.12 (owner): «как к вам обращаться»
         if self.talk_until is None or not self.talk_minutes:
-            return ""
-        return " " + talk_clock(self.talk_minutes, self.talk_until) + (
-            f" Его зовут {self.talk_name}." if self.talk_name else "")
+            return name
+        return " " + talk_clock(self.talk_minutes, self.talk_until) + name
 
     def _entry_meta(self, transcript: str) -> dict:
         if transcript and _VY.search(transcript) and not _TY.search(transcript):

@@ -42,9 +42,6 @@ _MINUTE_WORDS = {15: "пятнадцать минут", 30: "тридцать м
 
 
 def pick(*, owner: bool, user_id: str | None, minutes: int | None = None, name: str = "") -> str:
-    if minutes:
-        return ZAPIS_OPENER.format(minutes=_MINUTE_WORDS.get(minutes, f"{minutes} минут"),
-                                   name=(", " + name) if name else "")
     if owner:
         return OWNER_OPENER
     text = OPENERS[_turn["n"] % len(OPENERS)]

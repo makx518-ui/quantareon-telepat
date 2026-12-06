@@ -180,7 +180,13 @@ async def _engine_status(order: str) -> dict:
     return r.json() if r.status_code == 200 else {}
 
 
-async def order(who: str, *, owner: bool, ip: str = "", place: dict | None = None) -> dict:
+def clean_name(text: str | None) -> str:
+    """06.12 (owner): «как к вам обращаться» - a first name only: letters, a space or a hyphen, up to 30."""
+    name = re.sub(r"[^A-Za-zА-Яа-яЁё \-]", "", str(text or "")).strip(" -")
+    return " ".join(name.split())[:30]
+
+
+async def order(who: str, *, owner: bool, ip: str = "", place: dict | None = None, name: str = "") -> dict:
     """«Оплатить»: the order at the cash desk; the window shows the number and the bank. Влад: paid at once."""
     who = clean_who(who)
     if len(who) < 2:
@@ -197,6 +203,8 @@ async def order(who: str, *, owner: bool, ip: str = "", place: dict | None = Non
         # it is counted the moment he confirms his city, from this second, not from a later one
         s = {"id": secrets.token_hex(8), "kluch": secrets.token_urlsafe(18), "sozdan": _iso(now), "ot_kogo": who,
              "status": "zhdet", "vladelec": bool(owner), "sek": 0, "karta_v": _iso(now)}
+        if clean_name(name):                   # 06.12 (owner): how the avatar calls him (optional)
+            s["imya"] = clean_name(name)
         if place is not None:                  # 06.12 (owner): the place of the wheel on the wall - no second question
             s["chart_ref"] = {"key": "seans-" + s["id"], "iso": s["karta_v"], "place": place}
         if o:

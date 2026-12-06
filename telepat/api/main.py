@@ -333,7 +333,7 @@ async def seans_order(request: Request) -> dict:
     body = await _json(request)
     try:
         out = await seans.order(str(body.get("ot_kogo") or ""), owner=await _owner_of(body), ip=_ip(request),
-                                place=_start_place(body))
+                                place=_start_place(body), name=str(body.get("imya") or ""))
     except seans.SeansError as exc:
         _seans_fail(exc)
     # 06.12 (owner): «пока он оплатит, карта уже будет готова»: the chart of the second he pressed «Оплатить», at the
@@ -740,6 +740,7 @@ async def voice_socket(websocket: WebSocket) -> None:
                 await websocket.close(code=1008, reason="talk over")
                 return
             talk_kod = talk["kod"]
+            talk_name = str(talk.get("imya") or "")     # 06.12 (owner): «как к вам обращаться», if he wrote it
             try:
                 ref = await seans.chart_ref(talk_kod)
             except seans.SeansError:
