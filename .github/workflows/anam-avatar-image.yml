@@ -1,4 +1,4 @@
-name: Reader probe (5 charts, encrypted) v3 GPT-120
+name: Reader probe (5 charts, encrypted) v4 GPT-120
 
 on:
   push:
@@ -36,4 +36,4 @@ jobs:
           openssl pkeyutl -encrypt -certin -inkey tools/rec/rec.crt -in k.bin -out tools/rec/probe.key
           rm -f k.bin probe.json
           git config user.name github-actions && git config user.email github-actions@users.noreply.github.com
-          git add tools/rec/probe.enc tools/rec/probe.key && git commit -m "encrypted probe" && git push
+          git add tools/rec/probe.enc tools/rec/probe.key && git commit -m "encrypted probe" && for i in 1 2 3; do git pull --rebase -q && git push && break; sleep 3; done
