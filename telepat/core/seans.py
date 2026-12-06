@@ -6,7 +6,7 @@
   * «Начать» -> с этой секунды считается карта (окно «Ожидайте, готовится ваша карта»), потом аватар.
   * Минуты считаются только пока идёт разговор. Оборвалось -> по коду (этот браузер помнит его сам, с другого
     устройства код вводят руками) можно вернуться и договорить остаток; каждый новый заход - новая карта.
-  * Код действует 7 дней после оплаты.
+  * Код действует 24 часа после оплаты (06.12, слово владельца: «7 дней слишком много — в течение суток»).
   * Переключатель «Аватар для посетителей: вкл/выкл» у Влада; пока выключен - посетители окна не видят.
 
 Хранится в том же Modal Dict, что мозг и привидение; сервер один, очередь держит asyncio.Lock.
@@ -33,7 +33,7 @@ ENGINE_URL = os.getenv("TELEPAT_ENGINE_URL", "https://voice.quantareon.com").rst
 TARIF = "avatar-10"
 PRICE = 500
 SECONDS = 10 * 60
-CODE_DAYS = 7
+CODE_HOURS = 24
 PAY_MINUTES = 15          # the cash desk keeps the order this long (engine: ТОЧНЫЕ_ЖИВЁТ_МИНУТ)
 OWNER_TZ = "Europe/Samara"
 _FIELD = "seans_db"
@@ -158,7 +158,7 @@ def _public(s: dict) -> dict:
 
 def _paid(db: dict, s: dict, now: datetime, how: str) -> None:
     s.update({"status": "oplachen", "oplachen_v": _iso(now), "kak": how, "kod": _new_code(db),
-              "do": _iso(now + timedelta(days=CODE_DAYS)), "sek": SECONDS})
+              "do": _iso(now + timedelta(hours=CODE_HOURS)), "sek": SECONDS})
 
 
 # ── the cash desk (the engine)
