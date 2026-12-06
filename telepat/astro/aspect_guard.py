@@ -132,7 +132,9 @@ def _aspect_of(aspects: list[dict], a: str, b: str) -> dict | None:
     return next((x for x in aspects if frozenset((x["a"], x["b"])) == pair), None)
 
 
-_T_SQUARE = re.compile(r"т-образн|тау-?\s*квадрат|т-?\s*квадрат|\bтау\b", re.I)
+# figures of several points and aspects «по знаку» (the machine lists them apart) are not one exact aspect - skipped
+_T_SQUARE = re.compile(r"т-образн|тау\w*-?\s*квадрат|т-?\s*квадрат|\bтау\w*\b|больш\w*\s+трин|бисекстил|йод|"
+                       r"стеллиум|конфигурац|кольц\w*|по\s+знаку|к\s+узлам|с\s+узлами", re.I)
 
 
 def basis_ties(basis: str) -> list[tuple[str, str | None, str, str | None]]:

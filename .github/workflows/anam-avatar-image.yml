@@ -1,4 +1,4 @@
-name: Reader probe (5 charts, encrypted) v2
+name: Reader probe (5 charts, encrypted) v3 GPT-120
 
 on:
   push:

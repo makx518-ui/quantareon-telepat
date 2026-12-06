@@ -9,7 +9,8 @@ import modal
 
 from deploy.runtime import cpu_image, provider_secrets
 
-app = modal.App("quantareon-reader-probe")
+app = modal.App("quantareon-reader-probe-gpt")
+MODEL = "openai/gpt-oss-120b"     # 06.12 (owner): the same five charts read by GPT-120
 
 CHARTS = [
     ("Ижевск (владелец, 19:40)", "2026-12-06T19:40:50+04:00", {"city": "Ижевск", "lat": 56.8498, "lon": 53.2045, "tz": "Europe/Samara"}),
@@ -25,6 +26,7 @@ async def probe() -> str:
     import asyncio
     from datetime import datetime
     from telepat.astro import aspect_guard, entry_notes
+    entry_notes.NOTES_MODEL = MODEL
 
     async def no_keep(_c):
         return None
@@ -54,7 +56,7 @@ async def probe() -> str:
         finally:
             aspect_guard.key_block, entry_notes.EntryChart._guard = real_kb, real_guard
         aspects = aspect_guard.parse(data.get("polka", ""))
-        return {"name": name, "way": "new" if guarded else "old", "asc": c.asc, "cost": c.cost,
+        return {"name": name, "way": "new" if guarded else "old", "model": MODEL, "asc": c.asc, "cost": c.cost,
                 "errors_first": aspect_guard.check(before.get("notes", c.notes), aspects),
                 "errors_final": aspect_guard.check(c.notes, aspects),
                 "notes_first": before.get("notes", ""), "notes": c.notes, "board": lines,
