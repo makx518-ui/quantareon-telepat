@@ -23,7 +23,7 @@ jobs:
                   return json.load(urllib.request.urlopen(urllib.request.Request("https://api.anam.ai/v1" + u, headers={"Authorization": f"Bearer {key}"}), timeout=60))
               except urllib.error.HTTPError as e:
                   return {"HTTP": e.code, "body": e.read()[:200].decode("utf8", "ignore")}
-          data = get("/sessions?perPage=25")
+          data = get("/sessions?perPage=100")
           items = data.get("data", data) if isinstance(data, dict) else data
           if not isinstance(items, list):
               print("RAW", str(data)[:500]); raise SystemExit
@@ -32,5 +32,8 @@ jobs:
               if isinstance(v, dict): return {k: short(x) for k, x in v.items() if k not in ("customStylePrompt", "customIdlingStylePrompt", "systemPrompt")}
               return v
           for s in items:
-              print("S", json.dumps(short(s), ensure_ascii=False)[:900])
+              pc = s.get("personaConfig") or {}
+              dn = pc.get("directorNotes") or {}
+              print("S", s.get("startTime"), s.get("sessionLengthMs"), "|", json.dumps({k: short(v) for k, v in pc.items() if k not in ("directorNotes",)}, ensure_ascii=False),
+                    "| notes:", json.dumps({k: (v[:40] if isinstance(v, str) else v) for k, v in dn.items()}, ensure_ascii=False))
           PY
