@@ -168,7 +168,9 @@ def _phrase_cut(text: str, *, first: bool) -> int | None:
     return None
 
 
-FIRST_PIECE_WORDS = int(os.getenv("TELEPAT_FIRST_PIECE_WORDS", "5"))
+# 06.12 (owner's board: «крутиться, в голове», «сильнее, самих косяков» - the voice paused mid-thought): the first
+# sentence is no longer cut after a few words with a made-up comma; it goes at its own comma or its end
+FIRST_PIECE_WORDS = int(os.getenv("TELEPAT_FIRST_PIECE_WORDS", "0"))
 _NUMBER_WORD = re.compile(
     r"^(ноль|нол[яюе]|один|одна|одно|одну|одного|одной|два|две|двух|три|трёх|трех|четыре|четырёх|пять|шесть|семь|"
     r"восемь|девять|десять|\w*надцат\w*|двадцат\w*|тридцат\w*|сорок\w*|пятьдесят|шестьдесят|семьдесят|"
@@ -1448,11 +1450,19 @@ class VoiceSession:
             from telepat.core import avatar_brain
             if await avatar_brain.get_brain() == "sonnet":
                 from telepat.llm import openrouter
-                self._warm_task = asyncio.create_task(openrouter.warm(owner=self.owner, session_id=self.session_id))
+                self._warm_task = asyncio.create_task(self._warm_and_tell(openrouter))
         except asyncio.CancelledError:
             raise
         except Exception:
             logger.exception("Opening after the chart failed")
+
+    async def _warm_and_tell(self, openrouter) -> None:
+        """06.12 (owner): the warm-up on the board - which server holds the avatar description now."""
+        t0 = monotonic()
+        res = await openrouter.warm(owner=self.persona_owner, session_id=self.session_id)
+        await self._send_quiet({"type": "tool", "text": (
+            f"Прогрев Хайку: готово за {monotonic() - t0:.1f} с ({openrouter.server_ru(res.get('server'))})" if res.get("ok")
+            else f"Прогрев Хайку не удался ({res.get('status') or res.get('error') or 'нет ключа'})")})
 
     async def _wait_for_chart_start(self) -> None:
         """24.11 (owner): «аватар включается, когда пришли первые разделы карты; 10 минут — с его включения».
@@ -2400,8 +2410,9 @@ class VoiceSession:
             # first phrase of the answer is still not written FILLER s later - a short live word first («Так, секунду.»),
             # the answer follows it. Once per turn, never over him, never in a ready phrase.
             async def filler() -> None:
-                wait = float(os.getenv("TELEPAT_FILLER_SECONDS", "3.5"))
-                if fixed is not None or proactive or not voice_ok or wait <= 0:
+                # 06.12 (owner: «он теперь везде её вставляет»): only after 5 s, and once per talk
+                wait = float(os.getenv("TELEPAT_FILLER_SECONDS", "5"))
+                if fixed is not None or proactive or not voice_ok or wait <= 0 or getattr(self, "_filler_n", 0) >= 1:
                     return
                 await asyncio.sleep(max(0.0, wait - (monotonic() - heard_at)))
                 while self._he_speaks_now(monotonic()) and turn_id == self._active_turn_id:
@@ -2707,7 +2718,7 @@ class VoiceSession:
             from telepat.astro import machine_numbers
             table = self._number_labels()
             now = "Мозгу дано из расчёта: сейчас " + table.get("дом сейчас", "—") + (
-                ", до " + table["дом сейчас до"] if table.get("дом сейчас до") else "")
+                ", " + table["дом сейчас до"] if table.get("дом сейчас до") else "")   # 06.12: «до до» on the board
             lines = [now]
             index = {machine_numbers._norm(k): v for k, v in table.items()}
             for row in (found or "").split("\n")[1:]:           # labels -> values, his words untouched
