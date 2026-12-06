@@ -42,7 +42,7 @@ WIDE_AVATAR_ID = "eea104cb-a45b-465e-9795-ba5a7641ec93"
 # The site draws its twinkling stars and the circling zodiac figures over the sky (cabinet-avatar-stars.js).
 # On 28.11 all the older avatars above were deleted in Anam (their IDs stay here only as history).
 # 02.12 (owner): the same source and framing, with the collar lettering removed.
-STARS_AVATAR_ID = "b7fe83ac-b72e-473b-85fc-02129561f163"
+STARS_AVATAR_ID = "e56aed6d-635e-40b8-b24e-5cef4a360ad6"   # 06.12 (owner): b7fe83ac re-made from the same picture and settings (Codex had deleted it)
 OWNER_STARS_AVATAR_ID = "6b1d3b16-5ddd-4b45-91ec-d4d460cc9724"
 LOOKS = {"stars": STARS_AVATAR_ID, "default": DEFAULT_AVATAR_ID, "calm": CALM_AVATAR_ID, "green": GREEN_AVATAR_ID, "green-wide": GREEN_WIDE_AVATAR_ID,
          "green-clean": GREEN_CLEAN_AVATAR_ID, "natural": NATURAL_AVATAR_ID, "wide": WIDE_AVATAR_ID}
@@ -61,8 +61,8 @@ def configured() -> bool:
 
 
 def avatar_for(look: str | None, *, owner: bool = False) -> str:
-    if look == "stars":                       # 06.12 (owner): the new card for everyone, the old one was deleted in Anam
-        return OWNER_STARS_AVATAR_ID
+    if look == "stars":                       # 06.12 (owner): the old card back for everyone (Codex's new card 6b1d3b16 not used)
+        return STARS_AVATAR_ID
     if look and look in LOOKS and look != "default":
         return os.getenv("TELEPAT_ANAM_AVATAR_ID_" + look.upper().replace("-", "_"), LOOKS[look])
     return os.getenv("TELEPAT_ANAM_AVATAR_ID", DEFAULT_AVATAR_ID)

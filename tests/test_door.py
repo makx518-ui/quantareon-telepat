@@ -54,11 +54,11 @@ def test_new_stars_avatar_is_for_everyone(monkeypatch):
     paid_pass = door.issue("seans:paid")
 
     assert client.post(path, json={"look": "stars", "pass": owner_pass}).json() == {
-        "avatarId": "6b1d3b16-5ddd-4b45-91ec-d4d460cc9724"
+        "avatarId": "e56aed6d-635e-40b8-b24e-5cef4a360ad6"
     }
     # 06.12 (owner): visitors get the new card too - the old one was deleted in Anam
     assert client.post(path, json={"look": "stars", "pass": paid_pass, "owner": True}).json() == {
-        "avatarId": "6b1d3b16-5ddd-4b45-91ec-d4d460cc9724"
+        "avatarId": "e56aed6d-635e-40b8-b24e-5cef4a360ad6"
     }
     assert client.post(path, json={"look": "calm", "pass": owner_pass}).json() == {"avatarId": "calm-id"}
 
