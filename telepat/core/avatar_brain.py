@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 BRAINS = ("gpt", "qwen", "sonnet")
 OFF = "off"                 # 12.11 (owner): the pressed button pressed again - no live avatar at all
-DEFAULT = os.getenv("TELEPAT_AVATAR_BRAIN_DEFAULT", "gpt")      # nothing chosen yet: tests go on GPT
+DEFAULT = os.getenv("TELEPAT_AVATAR_BRAIN_DEFAULT", "sonnet")   # 06.12 (owner): the OpenRouter brain = Haiku 5.5      # nothing chosen yet: tests go on GPT
 KEY_CHECK_URL = os.getenv("TELEPAT_ADMIN_KEY_CHECK_URL", "https://voice.quantareon.com/stats")
 _STORE_NAME = "telepat-settings"
 _FIELD = "avatar_brain"

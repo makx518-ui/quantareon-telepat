@@ -6,7 +6,7 @@
   * «Начать» -> с этой секунды считается карта (окно «Ожидайте, готовится ваша карта»), потом аватар.
   * Минуты считаются только пока идёт разговор. Оборвалось -> по коду (этот браузер помнит его сам, с другого
     устройства код вводят руками) можно вернуться и договорить остаток; каждый новый заход - новая карта.
-  * Код действует 7 дней после оплаты.
+  * Код действует 24 часа после оплаты (06.12, слово владельца: «7 дней слишком много — в течение суток»).
   * Переключатель «Аватар для посетителей: вкл/выкл» у Влада; пока выключен - посетители окна не видят.
 
 Хранится в том же Modal Dict, что мозг и привидение; сервер один, очередь держит asyncio.Lock.
@@ -33,7 +33,7 @@ ENGINE_URL = os.getenv("TELEPAT_ENGINE_URL", "https://voice.quantareon.com").rst
 TARIF = "avatar-10"
 PRICE = 500
 SECONDS = 10 * 60
-CODE_DAYS = 7
+CODE_HOURS = 24
 PAY_MINUTES = 15          # the cash desk keeps the order this long (engine: ТОЧНЫЕ_ЖИВЁТ_МИНУТ)
 OWNER_TZ = "Europe/Samara"
 _FIELD = "seans_db"
@@ -158,7 +158,7 @@ def _public(s: dict) -> dict:
 
 def _paid(db: dict, s: dict, now: datetime, how: str) -> None:
     s.update({"status": "oplachen", "oplachen_v": _iso(now), "kak": how, "kod": _new_code(db),
-              "do": _iso(now + timedelta(days=CODE_DAYS)), "sek": SECONDS})
+              "do": _iso(now + timedelta(hours=CODE_HOURS)), "sek": SECONDS})
 
 
 # ── the cash desk (the engine)
@@ -180,7 +180,13 @@ async def _engine_status(order: str) -> dict:
     return r.json() if r.status_code == 200 else {}
 
 
-async def order(who: str, *, owner: bool, ip: str = "") -> dict:
+def clean_name(text: str | None) -> str:
+    """06.12 (owner): «как к вам обращаться» - a first name only: letters, a space or a hyphen, up to 30."""
+    name = re.sub(r"[^A-Za-zА-Яа-яЁё \-]", "", str(text or "")).strip(" -")
+    return " ".join(name.split())[:30]
+
+
+async def order(who: str, *, owner: bool, ip: str = "", place: dict | None = None, name: str = "") -> dict:
     """«Оплатить»: the order at the cash desk; the window shows the number and the bank. Влад: paid at once."""
     who = clean_who(who)
     if len(who) < 2:
@@ -193,8 +199,14 @@ async def order(who: str, *, owner: bool, ip: str = "") -> dict:
     o = None if owner else await _engine_order(who, ip)
     async with _lock:
         db = await _load()
+        # 06.12 (owner): «как только нажал „Оплатить" — тут же делается карта»: the chart is of THIS second (karta_v);
+        # it is counted the moment he confirms his city, from this second, not from a later one
         s = {"id": secrets.token_hex(8), "kluch": secrets.token_urlsafe(18), "sozdan": _iso(now), "ot_kogo": who,
-             "status": "zhdet", "vladelec": bool(owner), "sek": 0}
+             "status": "zhdet", "vladelec": bool(owner), "sek": 0, "karta_v": _iso(now)}
+        if clean_name(name):                   # 06.12 (owner): how the avatar calls him (optional)
+            s["imya"] = clean_name(name)
+        if place is not None:                  # 06.12 (owner): the place of the wheel on the wall - no second question
+            s["chart_ref"] = {"key": "seans-" + s["id"], "iso": s["karta_v"], "place": place}
         if o:
             s["zakaz"] = o["nomer"]
             s["oplata"] = {"summa": o.get("summa"), "telefon": o.get("telefon"), "bank": o.get("bank"),
@@ -205,6 +217,8 @@ async def order(who: str, *, owner: bool, ip: str = "") -> dict:
         await _save(db)
         out = _public(s)
         out["kluch"] = s["kluch"]
+        if s.get("chart_ref"):
+            out["chart_ref"] = s["chart_ref"]
         if s.get("oplata"):
             out["oplata"] = s["oplata"]
         return out

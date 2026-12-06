@@ -32,7 +32,12 @@ from telepat.config.prompt_loader import load_prompt
 logger = logging.getLogger(__name__)
 
 ENGINE_URL = os.getenv("TELEPAT_ENGINE_URL", "https://voice.quantareon.com").rstrip("/")
-NOTES_MODEL = os.getenv("TELEPAT_ASTRO_NOTES_MODEL", "anthropic/claude-sonnet-5.5")
+# 06.12 (owner): «Хайку основная модель и на трактовке, и на голосе»: Haiku 5.5 reads the machine's shelf (with its
+# cards of meaning) by the short reader's prompt (astro_reader.md) - seconds and kopecks instead of Sonnet's minutes.
+# TELEPAT_ASTRO_READER=sonnet brings back the old reading (13 sections, Sonnet).
+READER = os.getenv("TELEPAT_ASTRO_READER", "haiku").strip().lower()
+NOTES_MODEL = os.getenv("TELEPAT_ASTRO_NOTES_MODEL",
+                        "anthropic/claude-haiku-5.5" if READER == "haiku" else "anthropic/claude-sonnet-5.5")
 # 14.11 (owner, after the probe of his own chart): medium - all six sections in ~40 s for ~$0.10, the same
 # substance as «high» (2 min, $0.23); a new name, so no old «high» setting can linger anywhere
 # 23.11 (owner): «ставь high» - the reading by his full scenario (12 sections, the whole 30 days) gets high
@@ -40,7 +45,7 @@ NOTES_MODEL = os.getenv("TELEPAT_ASTRO_NOTES_MODEL", "anthropic/claude-sonnet-5.
 # (5 minutes, $0.46, half a chart); the depth of the talk is the avatar's and the psychologist's, not the notes'.
 # A new name, so no old «high» setting can linger anywhere
 NOTES_EFFORT = os.getenv("TELEPAT_NOTES_EFFORT_3011", "medium")
-NOTES_MAX_TOKENS = int(os.getenv("TELEPAT_ASTRO_NOTES_MAX_TOKENS", "32000"))
+NOTES_MAX_TOKENS = int(os.getenv("TELEPAT_ASTRO_NOTES_MAX_TOKENS", "8000" if READER == "haiku" else "32000"))
 STALL_SECONDS = int(os.getenv("TELEPAT_ASTRO_NOTES_STALL_SECONDS", "180"))
 OPENROUTER = "https://openrouter.ai/api/v1/chat/completions"
 _METHOD_DIR = Path(__file__).resolve().parent / "method"
@@ -49,6 +54,13 @@ _METHOD_DIR = Path(__file__).resolve().parent / "method"
 _SECTIONS = ("НАМЕРЕНИЕ — АСЦЕНДЕНТ", "КАРМИЧЕСКАЯ ОСЬ", "ЛУНА — ЭМОЦИОНАЛЬНЫЙ ФОН", "СОЛНЦЕ — ЯДРО ЛИЧНОСТИ",
              "ПЛАНЕТЫ", "ДОМА ПО ЧАСАМ", "РЕЗЮМЕ ДНЯ", "НЕРВ ДНЯ", "РАССКАЗ О ДНЕ", "СЦЕНАРИЙ НЕДЕЛИ И МЕСЯЦА",
              "ПСИХОЛОГИЧЕСКИЙ ПОРТРЕТ И ПОДХОД", "ЕСЛИ РАЗГОВОР ПОЙДЁТ О", "СВОДКА ДЛЯ ЖИВОГО РАЗГОВОРА")
+# 06.12 (owner): the reader's sections - the new scheme; «Суть» in plain words, «Основание» in the sky's words
+READER_SECTIONS = ("НАМЕРЕНИЕ", "ОТКУДА И КУДА", "ЧУВСТВА", "ЛИЧНОСТЬ", "ПЛАНЕТЫ", "ДЕНЬ", "РЕЗЮМЕ ДНЯ", "НЕРВ ДНЯ",
+                   "ПСИХОЛОГИЧЕСКИЙ ПОРТРЕТ")
+_SECTIONS_SONNET = _SECTIONS
+if READER == "haiku":
+    _SECTIONS = READER_SECTIONS
+READER_NAME = "Хайку" if "haiku" in NOTES_MODEL else "Сонет"     # who reads - on the owner's board
 
 def _letters(heading: str) -> str:
     """A section heading reduced to its letters: «Луна – эмоциональный фон…» == «ЛУНА — ЭМОЦИОНАЛЬНЫЙ ФОН»."""
@@ -192,7 +204,8 @@ class EntryChart:
     def live_line(self, owner: bool = False, plain: bool = False) -> str:
         if plain:                                    # 05.12: a visitor's talk - no hour, no Moon, no lunar day, no sections
             head = "СЕЙЧАС (верь только этой строке; что говорилось в прошлых разговорах — устарело): "
-            if self.state == "ready" and (_section(self.notes, "СВОДКА ДЛЯ ЖИВОГО РАЗГОВОРА")
+            if self.state == "ready" and (_section(self.notes, "ПСИХОЛОГИЧЕСКИЙ ПОРТРЕТ")
+                                          or _section(self.notes, "СВОДКА ДЛЯ ЖИВОГО РАЗГОВОРА")
                                           or _section(self.notes, "РАССКАЗ О ДНЕ")):
                 return head + "понимание этого человека у тебя есть — оно выше; говори о нём самом."
             return head + "понимание этого человека ещё складывается — опирайся на то, что слышишь от него."
@@ -324,7 +337,8 @@ class EntryChart:
         plain words (section 13), nothing of the sky."""
         stage = self._stage_block(owner)
         if brief_only:
-            brief = _section(self.notes, "СВОДКА ДЛЯ ЖИВОГО РАЗГОВОРА") or _section(self.notes, "РАССКАЗ О ДНЕ")
+            brief = (reader_brief(self.notes) or _section(self.notes, "СВОДКА ДЛЯ ЖИВОГО РАЗГОВОРА")
+                     or _section(self.notes, "РАССКАЗ О ДНЕ"))
             return "\n\n".join([
                 "КАК ПОНИМАТЬ ЭТОГО ЧЕЛОВЕКА — глубокий смысл того, что с ним сейчас (это твоя тайная опора: откуда ты "
                 "это знаешь, о небе, планетах, домах, днях и часах вслух не говори никогда; говори о нём самом, "
@@ -383,6 +397,26 @@ class EntryChart:
                 "тот, что написан в скобках рядом с датой, сам не высчитывай; служебные пометки машины вроде "
                 "«для главы» или «не цитируй» — не для тебя, просто говори смысл своими словами):\n"
                 + with_weekdays(self.srok, self.moment)) if self.srok else ""
+
+    async def fetch_days(self, text: str, today: date | None = None) -> list[str]:
+        """06.12 (owner): «если задан вопрос по определённому дню, тут же идёт запрос машине, машина выдаёт расчёт,
+        модель только читает». The days he named that the chart does not hold yet (up to three, at most a month ahead)
+        are counted by the engine now and join the chart's days. Returns the dates fetched, in words."""
+        if self.state != "ready" or not self.place:
+            return []
+        tz = ZoneInfo(self.place.get("tz") or "Europe/Samara")
+        today = today or datetime.now(timezone.utc).astimezone(tz).date()
+        have = {d for day in self.days or [] if (d := _day_date(day))}
+        wanted = [w for w in asked_dates(text, today) if w not in have and 0 <= (w - today).days <= 31][:3]
+        if not wanted:
+            return []
+        got = await asyncio.gather(*(day_from_engine(self.moment, self.place, w) for w in wanted), return_exceptions=True)
+        fetched = []
+        for w, days in zip(wanted, got):
+            if isinstance(days, list) and days:
+                self.days = sorted([*(self.days or []), *days], key=lambda d: _day_date(d) or date.max)
+                fetched.append(days[0].get("den", w.isoformat()))
+        return fetched
 
     def days_block(self, text: str, today: date | None = None) -> str:
         """The machine's days he asked about (tomorrow, this week, the 20th, Friday...)."""
@@ -489,6 +523,12 @@ class EntryChart:
             await notify(f"Карта входа: оборвалось на {self.done} из {len(_SECTIONS)} — {self.broken}")
             await _keep(self)
 
+    def _reader_messages(self, polka: str) -> list[dict]:
+        """06.12 (owner): the reader's prompt and the machine's shelf - nothing else (the days are asked on demand)."""
+        lunar = self.lunar_block()
+        return [{"role": "system", "content": load_prompt("astro_reader.md")},
+                {"role": "user", "content": "ПОЛОЧКА МАШИНЫ:\n\n" + polka + ("\n\n" + lunar if lunar else "")}]
+
     async def _read(self, polka: str, notify) -> None:
         body = {
             "model": NOTES_MODEL,
@@ -497,7 +537,7 @@ class EntryChart:
             "reasoning": {"effort": NOTES_EFFORT},
             "usage": {"include": True},
             "stream": True,
-            "messages": [
+            "messages": self._reader_messages(polka) if READER == "haiku" else [
                 {"role": "system", "content": _method_system()},
                 {"role": "user", "content": "ПОЛНАЯ ПОЛОЧКА МАШИНЫ:\n\n" + polka
                  + ("\n\nПЕРСПЕКТИВА НА 30 ДНЕЙ ОТ ЕГО ВХОДА (машина: вся развёртка — Луна и Солнце по домам корня, смысл "
@@ -512,6 +552,8 @@ class EntryChart:
                  + "\n\n" + load_prompt("astro_notes.md")},
             ],
         }
+        if READER == "haiku":
+            body["reasoning"] = {"effort": os.getenv("TELEPAT_READER_EFFORT", "low")}
         headers = {"Authorization": "Bearer " + os.environ["OPENROUTER_API_KEY"].strip(),
                    "X-Title": "Quantareon avatar entry notes", "HTTP-Referer": "https://quantareon.com"}
         text, told = "", 0
@@ -526,11 +568,11 @@ class EntryChart:
                     except StopAsyncIteration:
                         break
                     except asyncio.TimeoutError:
-                        self.broken = f"Сонет молчал {STALL_SECONDS} сек (нет ни байта от OpenRouter)"
+                        self.broken = f"{READER_NAME} молчал {STALL_SECONDS} сек (нет ни байта от OpenRouter)"
                         raise RuntimeError(self.broken)
                     self.last_news = time.time()
                     if self.notes and time.time() - self.last_text > STALL_SECONDS:
-                        self.broken = f"Сонет {STALL_SECONDS} сек не писал ни слова (только служебные сигналы)"
+                        self.broken = f"{READER_NAME} {STALL_SECONDS} сек не писал ни слова (только служебные сигналы)"
                         raise RuntimeError(self.broken)
                     if not line.startswith("data:"):
                         continue
@@ -559,16 +601,16 @@ class EntryChart:
                         if done > told:
                             told = self.done = done
                             self.section_at.append(round(time.time() - self.read_from))
-                            await notify(f"Сонет читает карту: готово разделов {done} из {len(_SECTIONS)}")
+                            await notify(f"{READER_NAME} читает карту: готово разделов {done} из {len(_SECTIONS)}")
                             await _keep(self)            # progress survives a sleeping or restarted server
         self.notes = text.strip()
         self.section_at.append(round(time.time() - self.read_from))
         have = len(re.findall(r"^## ", self.notes, flags=re.M))
         self.done = have
         if self.finish == "length":
-            self.broken = f"у Сонета кончились токены (лимит {NOTES_MAX_TOKENS}) на разделе {have} из {len(_SECTIONS)}"
+            self.broken = f"у читателя ({READER_NAME}) кончились токены (лимит {NOTES_MAX_TOKENS}) на разделе {have} из {len(_SECTIONS)}"
         elif have < len(_SECTIONS):
-            self.broken = f"Сонет закончил на {have} из {len(_SECTIONS)} разделов"
+            self.broken = f"{READER_NAME} закончил на {have} из {len(_SECTIONS)} разделов"
         if not self.notes:
             raise RuntimeError("Sonnet returned no notes")
 
@@ -655,7 +697,8 @@ def _remote() -> bool:
 
 
 # 23.11: the reading method changed (the site's day method, the lunar day) - charts read the old way are read anew
-_METHOD = "6"   # 05.12: + the brief for the live talk (section 13) - a chart read before is read anew
+_METHOD = "7" if READER == "haiku" else "6"   # 06.12: the Haiku reader by the new scheme - every chart read anew
+_METHOD_OLD = "6"   # 05.12: + the brief for the live talk (section 13) - a chart read before is read anew
 
 
 def _snap_name(key: tuple[str, str]) -> str:
@@ -816,9 +859,26 @@ def _whole_sections(text: str) -> str:
     return text[:cut].strip() if cut > 0 else ""
 
 
+async def day_from_engine(moment: datetime, place: dict, day: date) -> list[dict]:
+    """06.12: one day counted by the engine from the chart of entry (POST /api/avatar/den) - the same day texts as
+    the chart's own days."""
+    body = {"iso": moment.isoformat(), "lat": place.get("lat"), "lon": place.get("lon"),
+            "tz_name": place.get("tz") or "Europe/Samara", "mesto": place.get("city") or "", "den": day.isoformat()}
+    async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=5.0)) as client:
+        r = await client.post(ENGINE_URL + "/api/avatar/den", json=body)
+    data = r.json()
+    if r.status_code != 200 or not data.get("ok"):
+        raise RuntimeError(f"engine day HTTP {r.status_code}")
+    return list(data.get("dni") or [])
+
+
 async def _engine(moment: datetime, place: dict) -> dict:
     body = {"iso": moment.isoformat(), "lat": place.get("lat"), "lon": place.get("lon"),
             "tz_name": place.get("tz") or "Europe/Samara", "mesto": place.get("city") or ""}
+    # 06.12 (owner): «30 дней заранее не писать; спросил про день — тут же запрос машине»: the chart of entry comes
+    # with today and tomorrow and the month's new/full Moons; any other day - day_from_engine() when he asks
+    if os.getenv("TELEPAT_ENGINE_FAST", "1") != "0":
+        body["bystro"] = True
     last = None
     for attempt in range(2):
         try:
@@ -993,6 +1053,26 @@ def _day_date(day: dict) -> date | None:
     if not m or m.group(2) not in _MONTH_NAMES:
         return None
     return date(int(m.group(3)), _MONTH_NAMES.index(m.group(2)) + 1, int(m.group(1)))
+
+
+def reader_brief(notes: str) -> str:
+    """06.12 (owner): what the avatar is given from the reader - the «Суть» of every section in plain words and the
+    psychological portrait whole; the «Основание» lines (the sky's words) only when he asks about astrology."""
+    if not _section(notes, "ОТКУДА И КУДА"):           # an old reading (Sonnet, 13 sections) - its own brief
+        return ""
+    rows = []
+    for title in READER_SECTIONS[:-1]:
+        part = _section(notes, title)
+        m = re.search(r"Суть:\**\s*(.+?)(?=\n\s*\**Основание|\Z)", part, flags=re.S)
+        # 06.12 (probe): «ДЕНЬ», «РЕЗЮМЕ», «НЕРВ» came without the «Суть:» mark - the section itself, without «Основание»
+        text = m.group(1) if m else re.split(r"\n\s*\**Основание", part)[0]
+        text = re.sub(r"\s+", " ", text.replace("**", "")).strip(" *")
+        if text:
+            rows.append(title.capitalize() + ": " + text)
+    portrait = _section(notes, "ПСИХОЛОГИЧЕСКИЙ ПОРТРЕТ")
+    if portrait:
+        rows.append("Психологический портрет: " + re.sub(r"\s+", " ", portrait).strip())
+    return "\n".join(rows)
 
 
 def _section(notes: str, title: str) -> str:

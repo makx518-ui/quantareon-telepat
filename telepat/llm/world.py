@@ -91,15 +91,15 @@ def day_words(d: date) -> str:
 
 # ----- places -----
 
-async def _geocode(name: str, count: int = 5) -> list[dict]:
-    key = f"geo:{name.lower()}:{count}"
+async def _geocode(name: str, count: int = 5, language: str = "ru") -> list[dict]:
+    key = f"geo:{name.lower()}:{count}:{language}"
     hit = _cached(key, 7 * 86400)
     if hit is not None:
         return hit
     try:
         async with httpx.AsyncClient(timeout=TIMEOUT) as client:
             r = await client.get("https://geocoding-api.open-meteo.com/v1/search",
-                                 params={"name": name[:60], "count": count, "language": "ru", "format": "json"})
+                                 params={"name": name[:60], "count": count, "language": language, "format": "json"})
             r.raise_for_status()
             return _keep(key, r.json().get("results") or [])
     except Exception as exc:
@@ -119,6 +119,27 @@ async def place(name: str) -> dict | None:
         return hit
     low = name.lower()
     variants = [low]
+    # 06.12 (the English page): a name in Latin letters («London», «Lisbon») is looked up in English as it is - the
+    # Russian endings below and the Russian names of the answers made «London» a village in Pakistan
+    latin = not re.search(r"[а-яё]", low)
+    if latin:
+        answers = await _geocode(low, 10, "en")
+        best = []
+        for m in answers:
+            got = (m.get("name") or "").lower()
+            score = 0 if got == low else 1 if got.startswith(low) else None
+            if score is None:
+                continue
+            town = str(m.get("feature_code") or "").startswith("PPL")
+            best.append((score, not town, -(m.get("population") or 0), len(got), m))
+        if not best:
+            return None
+        best.sort(key=lambda b: b[:4])
+        m = best[0][4]
+        return _keep("place:" + name.lower(), {
+            "city": m.get("name") or name, "region": m.get("admin1") or "", "country": m.get("country") or "",
+            "country_code": m.get("country_code") or "", "lat": float(m["latitude"]), "lon": float(m["longitude"]),
+            "tz": m.get("timezone") or "UTC"})
     if len(low) > 2:          # «в Уфе» → Уфа, «в Дубае» → Дубай, «в Казани» → Казань
         variants += [low[:-1] + "а", low[:-1] + "ь", low[:-1] + "й", low[:-1], low[:-1] + "я"]
     if len(low) > 4:

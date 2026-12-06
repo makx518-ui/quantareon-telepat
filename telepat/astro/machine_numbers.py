@@ -267,11 +267,13 @@ def _word_labels(facts: dict, entry, zone, lunar_till: str, now: datetime, event
     cur = day_now.house_at(line, now)
     for h in line:
         n = h["n"]
-        out[f"дом {n}"] = f"{_ord_word(n, 'nom')} дом, {day_now.when_words(h['start'], now)}"
+        # 06.12 (probe: «четвёртый дом, в субботу (5 декабря) поздно вечером» aloud): a visitor hears the time only -
+        # no house, no digits
+        out[f"дом {n}"] = re.sub(r"\s*\([^)]*\)", "", day_now.when_words(h['start'], now)).strip()
         out[f"дом {n} с"] = "с " + _gen_when(h["start"], now)
         out[f"дом {n} до"] = "до " + _gen_when(h["end"], now)
     if cur is not None:
-        out["дом сейчас"] = f"{_ord_word(cur['n'], 'nom')} дом"
+        out["дом сейчас"] = "этот отрезок дня"
         out["дом сейчас до"] = "до " + _gen_when(cur["end"], now)
     for body, (deg, sign, house) in (facts.get("bodies") or {}).items():
         where = f"в {SIGN_PREP[sign]}"
@@ -294,9 +296,9 @@ def _word_labels(facts: dict, entry, zone, lunar_till: str, now: datetime, event
         dd, mo = int(d[:2]), int(d[3:])
         out[f"дата {d}"] = f"{_ord_word(dd, 'gen')} {_MONTHS_GEN[mo - 1]}"
     for e in events:
-        out[e["kind"]] = (f"{_ord_word(e['at'].day, 'gen')} {_MONTHS_GEN[e['at'].month - 1]} "
-                          f"{day_now.part_word(e['at'])}, в {_ord_word(e['house'] or 0, 'prep')} доме корня "
-                          f"({e['theme']})")
+        # 06.12 (probe: «девятого декабря ночью, в девятом доме корня (дальний путь…)» was said aloud): a visitor hears
+        # only the day and the part of the day; the house and its theme stay with the brain's reading
+        out[e["kind"]] = f"{_ord_word(e['at'].day, 'gen')} {_MONTHS_GEN[e['at'].month - 1]} {day_now.part_word(e['at'])}"
     return out
 
 
@@ -435,6 +437,13 @@ def render(text: str, table: dict[str, str], lead: str = "", used: list | None =
             notes.append("фраза про «машину» — не сказана")
             continue
         left = "".join(out[start:])
+        # 06.12 (probe: «…легче отпускать. С сегодняшнего дня» - a dangling piece): a sentence that is nothing but
+        # time words («С позднего вечера до ночи.») says nothing - not said
+        if _only_time(left):
+            del out[start:]
+            out.append(" " if sentence[:1].isspace() else "")
+            notes.append("от фразы осталось одно время — не сказана")
+            continue
         if len(notes) > before and len(re.findall(r"[а-яёa-z0-9]+", left, re.I)) <= 3:
             del out[start:]                           # the cut left no sense: not said
             out.append(" " if sentence[:1].isspace() else "")
@@ -455,6 +464,19 @@ def render(text: str, table: dict[str, str], lead: str = "", used: list | None =
                   and not text[:1].islower() else x.group(0), said.strip())
     said = re.sub(r"^[,;:]\s*", "", said)
     return said, notes
+
+
+_TIME_WORDS = set("""с со до после к ко в во на и а около ближе примерно сегодня завтра послезавтра вчера сейчас
+утро утра утром утру день дня днём днем вечер вечера вечером вечеру ночь ночи ночью поздно позднего позднем поздним
+поздний рано раннего раннем раннее ранним сегодняшнего сегодняшнем завтрашнего завтрашнем вчерашнего этого этой
+следующего следующей конца начала середины время время понедельник понедельника вторник вторника среда среды среду
+четверг четверга пятница пятницы пятницу суббота субботы субботу воскресенье воскресенья полдень полудня полуночи
+полночь""".split())
+
+
+def _only_time(text: str) -> bool:
+    words = re.findall(r"[а-яё]+", (text or "").lower())
+    return bool(words) and all(w in _TIME_WORDS for w in words)
 
 
 _HOUSE_CUT = re.compile(rf"\b{_HOUSE}", re.I)

@@ -276,9 +276,7 @@ def voice_cues(text: str, seconds: float, history: list[str]) -> str:
 
 # 15.11: an empty opener with nothing in it («Слушаю тебя.», «Я слышу тебя.», «Слушаю вас»)
 # 05.12 (owner): short live words while the brain thinks - in turn, not the same twice in a row
-FILLERS = [w.strip() for w in os.getenv(
-    "TELEPAT_FILLERS", "Так, секунду.|Сейчас, дай подумать.|Хм, сейчас скажу.|Секунду.|Дай соберусь с мыслью.").split("|")
-    if w.strip()]
+FILLERS = openers.FILLERS
 
 
 def _next_filler(session) -> str:
@@ -820,7 +818,10 @@ class VoiceSession:
                     await self._send_quiet({"type": "error", "stage": "pass", "message": exc.reason})
                     await self.close()
                     return
-                text, self._paid_farewell = openers.PAID_PHRASES[variant]
+                # 06.12 (owner): «аватар выходит — одно из этих трёх приветствий», for the paying visitor too;
+                # the farewell stays the paired one
+                text = openers.pick(owner=False, user_id=self.user_id)
+                self._paid_farewell = openers.PAID_PHRASES[variant][1]
             else:
                 text = openers.pick(owner=self.persona_owner, user_id=self.user_id,
                                     minutes=self.talk_minutes if self.talk_until is not None else None,
@@ -1509,7 +1510,8 @@ class VoiceSession:
         if self._entry is not None and self._entry.notes:
             # 05.12 (self-check): a visitor's talk - the psychologist reads the brief in plain words, not the sky
             portrait = (supervisor.section(self._entry.notes, "ПСИХОЛОГИЧЕСКИЙ ПОРТРЕТ") if self.persona_owner else
-                        supervisor.section(self._entry.notes, "СВОДКА ДЛЯ ЖИВОГО РАЗГОВОРА")
+                        supervisor.section(self._entry.notes, "ПСИХОЛОГИЧЕСКИЙ ПОРТРЕТ")
+                        or supervisor.section(self._entry.notes, "СВОДКА ДЛЯ ЖИВОГО РАЗГОВОРА")
                         or supervisor.section(self._entry.notes, "РАССКАЗ О ДНЕ"))
         began = monotonic()
         notes = await supervisor.read(self._dialog[-30:], portrait, self._psy_notes, session_id=self.session_id)
@@ -1649,7 +1651,7 @@ class VoiceSession:
             await self._send_quiet({"type": "tool", "text": text})
         if self._entry.state == "ready":
             self._trace("entry chart already at hand", self._entry.state)
-            board(("ОБОРВАЛАСЬ — " + self._entry.broken if self._entry.broken else "уже готова (Сонет прочитал)")
+            board(("ОБОРВАЛАСЬ — " + self._entry.broken if self._entry.broken else f"уже готова ({entry_notes.READER_NAME} прочитал)")
                   + (f" · ${self._entry.cost:.2f}" if self._entry.cost else ""))
             return
         if self._entry.state in ("reading", "counting"):
@@ -1682,10 +1684,10 @@ class VoiceSession:
         await self._send_quiet({"type": "paid_clock", "left": self._paid_seconds})
 
     def _clock_tail(self) -> str:
+        name = f" Имя: {self.talk_name}." if self.talk_name else ""      # 06.12 (owner): «как к вам обращаться»
         if self.talk_until is None or not self.talk_minutes:
-            return ""
-        return " " + talk_clock(self.talk_minutes, self.talk_until) + (
-            f" Его зовут {self.talk_name}." if self.talk_name else "")
+            return name
+        return " " + talk_clock(self.talk_minutes, self.talk_until) + name
 
     def _entry_meta(self, transcript: str) -> dict:
         if transcript and _VY.search(transcript) and not _TY.search(transcript):
@@ -1733,11 +1735,14 @@ class VoiceSession:
         # sky himself - this turn the brain gets the astrological part of Sonnet's reading to answer from (nothing made up)
         self._sky_ok = bool(visitor and _ASKS_SKY.search(transcript or ""))
         if self._sky_ok:
-            astro = "\n\n".join(x for x in (entry_notes._section(self._entry.notes, t) for t in (
-                "НАМЕРЕНИЕ", "КАРМИЧЕСКАЯ ОСЬ", "ЛУНА", "СОЛНЦЕ", "ПЛАНЕТЫ", "НЕРВ ДНЯ", "СЦЕНАРИЙ НЕДЕЛИ")) if x)
+            # 06.12: the Haiku reader's sections (with their «Основание» in the sky's words), else the old ones
+            titles = (("НАМЕРЕНИЕ", "ОТКУДА И КУДА", "ЧУВСТВА", "ЛИЧНОСТЬ", "ПЛАНЕТЫ", "РЕЗЮМЕ ДНЯ", "НЕРВ ДНЯ")
+                      if entry_notes._section(self._entry.notes, "ОТКУДА И КУДА") else
+                      ("НАМЕРЕНИЕ", "КАРМИЧЕСКАЯ ОСЬ", "ЛУНА", "СОЛНЦЕ", "ПЛАНЕТЫ", "НЕРВ ДНЯ", "СЦЕНАРИЙ НЕДЕЛИ"))
+            astro = "\n\n".join(f"{t}: {x}" for t in titles if (x := entry_notes._section(self._entry.notes, t)))
             if astro:
                 out["astro_days"] = ("АСТРОЛОГИЯ — ОН САМ СПРОСИЛ (разбор его карты; отвечай по нему понятно и коротко, "
-                                     "без цифр, часов и дат, ничего сверх этого не придумывай; потом — к нему):\n" + astro)
+                                     "время и даты — только метками, ничего сверх этого не придумывай; потом — к нему):\n" + astro)
         days = self._entry.days_block(transcript) if self._entry.days and not visitor else ""
         if entry_notes.wants_period(transcript) and not visitor:   # 14.11: the 30 days only when he asks about them
             days = "\n\n".join(x for x in (days, self._entry.period_block()) if x)
@@ -1762,10 +1767,9 @@ class VoiceSession:
         except Exception:
             return out
         if not self.persona_owner:
-            # 05.12 (owner: «посетителю — без цифр; карта — только фон»): no labels at all, no number at all
-            note = ("НИКАКИХ ЦИФР И НИКАКОГО НЕБА ВСЛУХ: ни времени, ни дат, ни градусов, ни домов, ни планет, ни «карты» — "
-                    "время только словами («к вечеру», «завтра утром», «в ближайшие дни»). Говори о нём самом, как "
-                    "живой психолог.")
+            # 06.12 (owner: «никаких цифр надо убрать»): the visitor's brain gets the machine's labels too - asked «когда?»,
+            # it writes the label and the voice says the machine's time in words («в ночь на среду, девятого декабря»)
+            note = machine_numbers.label_list(table)
         elif self._entry is None:
             note = ("ЦИФРЫ — ТОЛЬКО ИЗ РАСЧЁТА. Карты у тебя нет — ни времени по небу, ни градусов, ни домов, ни "
                     "лунного дня, ни дат не называй, своими цифрами и словами тоже. Время сейчас — только меткой "
@@ -2242,6 +2246,16 @@ class VoiceSession:
                 # 05.12 (owner): where an answer waits is written on the board - the brain race and the queue
                 meta["on_event"] = lambda text, _t=turn_id: (asyncio.get_event_loop().create_task(
                     self._send_quiet({"type": "tool", "text": text})) if _t == self._active_turn_id else None)
+                # 06.12 (owner): «спросил про день — тут же запрос машине»: a day he named that the chart does not hold
+                # is counted by the engine now (a second or two), before the brain is asked
+                if transcript and self._entry is not None and getattr(self._entry, "state", "") == "ready":
+                    try:
+                        fetched = await asyncio.wait_for(self._entry.fetch_days(transcript), 8.0)
+                        if fetched:
+                            await self._send_quiet({"type": "tool", "text": "Машина посчитала день по запросу: "
+                                                                            + ", ".join(fetched)})
+                    except Exception as exc:
+                        logger.warning("Day on request failed: %s", type(exc).__name__)
                 stream = orchestrator.stream_chat(
                     ChatRequest(message=transcript, user_id=self.user_id, session_id=self.session_id,
                                 language=language, request_id=f"voice-{self._connection_id}-{turn_id}",
@@ -2355,7 +2369,7 @@ class VoiceSession:
 
             async def make_voice(phrase: str, out: asyncio.Queue) -> None:
                 try:
-                    ready = openers.voice_of(phrase) if fixed is not None else None
+                    ready = openers.voice_of(phrase) if (fixed is not None or phrase == spoken_turn.get("filler")) else None
                     if ready:
                         async for chunk in _replay(ready):
                             await out.put(chunk)

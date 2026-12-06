@@ -488,7 +488,11 @@ def test_as_a_visitor_the_brain_sees_only_the_brief_in_plain_words(fast, monkeyp
     meta = s._entry_meta("Что у меня вечером и как с работой?")
     seen = "\n".join(str(meta.get(k, "")) for k in ("astro_now", "astro_notes", "astro_days"))
     assert "устал держать всё на себе" in seen
-    assert not re.search(r"\d+°|Венер|Асцендент|\[\[|\d{1,2}:\d{2}", seen), seen      # the rule may name them, the data not
+    # 06.12 (owner: «никаких цифр надо убрать»): the machine's labels are there - asked «когда?», he names the machine's time;
+    # the reading itself stays plain
+    data, _, rule = seen.partition("ЦИФРЫ — ТОЛЬКО ИЗ РАСЧЁТА")
+    assert rule and "[[новолуние]]" in rule
+    assert not re.search(r"\d+°|Венер|Асцендент|\[\[|\d{1,2}:\d{2}", data), data
     assert "на первом месте" in seen                                    # the day in plain words
     assert s.owner and not s.persona_owner                              # his board stays, the persona is a visitor's
     said, notes = __import__("telepat.astro.machine_numbers", fromlist=["x"]).render(

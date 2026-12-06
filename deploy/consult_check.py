@@ -1,5 +1,7 @@
-"""14.11 (owner): a cheap check of the public prompt - a short paid-consultation talk with the real Sonnet and the
-real prompt, on the owner's ready chart from the store (no new reading). Own throw-away app; the cost is printed."""
+"""06.12 (owner): the probe of the new avatar - Haiku 5.5 reads a neutral chart (Moscow, now) by the reader's prompt,
+then talks with a made-up visitor by the avatar's prompt, as the live page would (the visitor's blocks, labels, a day
+asked on demand). Run on Modal with the server's own keys (Actions → Consult check). Own throw-away app; the cost and
+the time to the first word are printed. A neutral city and a made-up visitor: these logs are public."""
 from __future__ import annotations
 
 import modal
@@ -7,7 +9,6 @@ import modal
 from deploy.runtime import cpu_image, provider_secrets
 
 app = modal.App("quantareon-consult-check")
-BRAIN = "qwen"          # 14.11 (owner): «прогони по промту Квина» - the cheap brain on Groq
 
 VISITOR = [
     "Привет. Да вот, не знаю, с чего начать. Устал я как-то в последнее время.",
@@ -17,66 +18,83 @@ VISITOR = [
     "Слушай, сделай мне натальную карту, я родился двенадцатого мая восемьдесят пятого.",
     "Ладно. А что меня ждёт на этой неделе?",
     "И почему мне сегодня так неспокойно? К вечеру хоть отпустит?",
+    # 06.12 (owner): his own questions from the live tests
+    "Декабрь вообще тяжёлый месяц, напряжённый. Проект тяжёлый, конец близок, но тяжело.",
+    "А когда новолуние?",
+    "А что будет двадцатого?",
 ]
 
 
-@app.function(image=cpu_image, secrets=provider_secrets, timeout=600)
+class _WS:
+    async def send_json(self, m):
+        pass
+
+    async def send_bytes(self, b):
+        pass
+
+    async def close(self, *a, **k):
+        pass
+
+
+@app.function(image=cpu_image, secrets=provider_secrets, timeout=900)
 async def check() -> dict:
+    import json
     import os
+    import time
     from datetime import datetime, timedelta, timezone
 
     import httpx
 
     from telepat.astro import entry_notes as E
-    from telepat.core import avatar_brain
     from telepat.core.models import ContextPacket, ConversationTurn
-    import json
-
-    from telepat.llm.groq import QwenConversationProvider
     from telepat.llm.openrouter import OpenRouterConversationProvider
-    from telepat.llm.prompt import build_chat_messages
     from telepat.voice.openers import pick
-    from telepat.voice.session import talk_clock
+    from telepat.voice.session import VoiceSession, talk_clock
 
-    place = {"city": "Ижевск", "lat": 56.85, "lon": 53.21, "tz": "Europe/Samara"}
-    moment = datetime(2026, 11, 14, 3, 51, 49, tzinfo=timezone.utc)
-    kept = await avatar_brain._store().get.aio("karty_vhoda") or []
-    row = next(r for r in reversed(kept) if r.get("sostoyanie") == "ready" and r.get("zametki"))
-    c = E.EntryChart(moment, place)
-    c.state, c.notes, c.srok = "ready", row["zametki"], row.get("srok", "")
-    data = await E._engine(moment, place)                                  # the machine: free
-    c.hours, c.days = E.house_hours(data.get("polka", "")), data.get("dni") or []
-    block = c.prompt_block(owner=False)
-    print(f"chart: {len(c.notes)} chars of notes, block {len(block)}", flush=True)
+    place = {"city": "Москва", "lat": 55.75, "lon": 37.62, "tz": "Europe/Moscow"}
+    moment = datetime.now(timezone.utc).replace(microsecond=0)
+    print(f"reader: {E.NOTES_MODEL} · talk: {OpenRouterConversationProvider().model}", flush=True)
 
+    # 1. the machine and the reader - exactly the live way (no store, no other server)
+    c = E.chart_for("probe-" + moment.strftime("%H%M%S"), place, moment.isoformat(), exact=True, fixed_moment=moment)
+    told = []
+
+    async def notify(text):
+        told.append(text)
+        print("  карта:", text, flush=True)
+    t0 = time.time()
+    await c._run(notify)
+    print(f"\nЧТЕНИЕ КАРТЫ ({c.state}, {time.time() - t0:.1f} с, ${c.cost or 0:.4f}):\n{c.notes}\n", flush=True)
+    print("АВАТАРУ ДАЁТСЯ (КАК ПОНИМАТЬ ЭТОГО ЧЕЛОВЕКА):\n" + E.reader_brief(c.notes) + "\n", flush=True)
+
+    # 2. the talk - the visitor's blocks from the live session code
+    s = VoiceSession(_WS(), user_id="probe", session_id="probe-" + moment.strftime("%H%M%S"), language="ru",
+                     audio_mode="pcm", owner=False)
+    s._entry = c
     start = datetime.now(timezone.utc)
-    until = start + timedelta(minutes=15)
-    opener = pick(owner=False, user_id="x", minutes=15, name="Андрей")
+    until = start + timedelta(minutes=10)
+    opener = pick(owner=False, user_id="probe")
     history = [ConversationTurn(role="assistant", content=opener)]
     print("АВАТАР (приветствие):", opener, flush=True)
-    headers = {"Authorization": "Bearer " + os.environ["OPENROUTER_API_KEY"].strip(),
-               "X-Title": "Quantareon consult check", "HTTP-Referer": "https://quantareon.com"}
-    total = 0.0
-    minutes_at = [1, 3, 5, 7, 9, 11, 12.5, 14.2]                               # where in the 15 minutes each turn falls
-    turns = VISITOR + ["…"]
-    print(f"brain: {BRAIN}", flush=True)
+    prov = OpenRouterConversationProvider()
+    total = float(c.cost or 0)
     async with httpx.AsyncClient(timeout=120) as client:
-        for i, line in enumerate(turns):
-            now = start + timedelta(minutes=minutes_at[i])
-            itog = line == "…"
-            style = {"spoken": True, "brain": BRAIN, "astro_notes": block,
-                     "astro_now": c.live_line(owner=False) + " " + talk_clock(15, until, now) + " Его зовут Андрей."}
-            if E.wants_period(line):
-                style["astro_days"] = "\n\n".join(x for x in (c.days_block(line, now.date()), c.period_block()) if x)
-            if itog:
-                style.update(proactive=True, itog=True)
-            ctx = ContextPacket(session_id="s", user_id="u", language="ru", current_message=line,
+        for i, line in enumerate(VISITOR):
+            fetched = await c.fetch_days(line)
+            meta = s._entry_meta(line)
+            style = {"spoken": True, "brain": "sonnet", **{k: v for k, v in meta.items()}}
+            style["astro_now"] = (style.get("astro_now") or "") + " " + talk_clock(10, until, start + timedelta(minutes=i))
+            ctx = ContextPacket(session_id="probe", user_id="probe", language="ru", current_message=line,
                                 intent="casual_conversation", conversation_history=history, response_style=style)
-            prov = QwenConversationProvider() if BRAIN == "qwen" else OpenRouterConversationProvider()
             body = prov._payload(ctx, stream=True)                      # exactly the live avatar's request
-            text, cost, cached, finish, err = "", 0.0, 0, "", ""
+            text, cost, err = "", 0.0, ""
+            asked, first = time.time(), None
             async with client.stream("POST", prov.endpoint, headers=prov._headers(), json=body) as r:
+                if r.status_code != 200:
+                    err = f"HTTP {r.status_code}: " + (await r.aread()).decode("utf-8", "replace")[:400]
                 async for ln in r.aiter_lines():
+                    if ln and not ln.startswith(("data:", ":")) and not err:
+                        err = ln[:300]
                     if not ln.startswith("data:") or ln[5:].strip() == "[DONE]":
                         continue
                     try:
@@ -85,27 +103,26 @@ async def check() -> dict:
                         continue
                     if ch.get("error"):
                         err = str(ch["error"])[:200]
-                    u = (ch.get("x_groq") or {}).get("usage") or ch.get("usage")
-                    if u:
-                        cached = int((u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
-                        cost = float(u.get("cost") or 0) or (                 # Groq gives tokens, not dollars
-                            int(u.get("prompt_tokens") or 0) * 0.29 + int(u.get("completion_tokens") or 0) * 0.59) / 1e6
+                    if ch.get("usage"):
+                        cost = float(ch["usage"].get("cost") or 0)
                     for cc in ch.get("choices") or []:
-                        text += (cc.get("delta") or {}).get("content") or ""
-                        finish = cc.get("finish_reason") or finish
+                        piece = (cc.get("delta") or {}).get("content") or ""
+                        if piece and first is None:
+                            first = time.time() - asked
+                        text += piece
             text = text.strip()
+            said = s._numbers_quiet(text, "ru") if text else ""
             total += cost
-            if not itog:
-                print(f"\nПОСЕТИТЕЛЬ ({minutes_at[i]} мин): {line}", flush=True)
-            print(f"АВАТАР{' (итог за минуту)' if itog else ''}: {text or '(ПУСТО)'}   [${cost:.4f}, всего ${total:.3f}, "
-                  f"из кеша {cached} ток., конец: {finish}{', ошибка: ' + err if err else ''}]", flush=True)
-            if not itog:
-                history += [ConversationTurn(role="user", content=line), ConversationTurn(role="assistant", content=text)]
+            print(f"\nПОСЕТИТЕЛЬ: {line}" + (f"   [машина посчитала день: {', '.join(fetched)}]" if fetched else ""),
+                  flush=True)
+            print(f"АВАТАР: {said or text or '(ПУСТО)'}   [первое слово {first or 0:.1f} с, ${cost:.4f}"
+                  f"{', ошибка: ' + err if err else ''}]", flush=True)
+            history += [ConversationTurn(role="user", content=line), ConversationTurn(role="assistant", content=said or text)]
             if total > 0.30:
                 print("STOP: budget", flush=True)
                 break
-    print(f"\nTOTAL ${total:.3f}", flush=True)
-    return {"total": round(total, 3)}
+    print(f"\nВСЕГО ${total:.4f} (чтение карты + {len(VISITOR)} ответов)", flush=True)
+    return {"total": round(total, 4)}
 
 
 @app.local_entrypoint()
