@@ -161,7 +161,7 @@ def test_paid_phrase_pair_is_used_for_open_and_close(monkeypatch):
         await v._opening_task
         monkeypatch.setattr(voice, "asyncio", SimpleNamespace(sleep=noop, CancelledError=asyncio.CancelledError))
         await v._watch_the_clock()
-        assert len(offered) == 1 and offered[0] in voice.openers.OPENERS      # 06.12: one of the three greetings
+        assert len(offered) == 1 and offered[0] in voice.openers.OPENERS      # 06.12: one of the greetings
         assert spoken == [voice.openers.PAID_PHRASES[1][1]]
         assert packets[-1] == {"type": "end", "reason": "time"}
 

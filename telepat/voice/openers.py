@@ -6,12 +6,11 @@ from __future__ import annotations
 import os
 
 OWNER_OPENER = os.getenv("TELEPAT_AVATAR_OWNER_OPENER", "Привет, Влад. Я на месте — продолжаем тесты?")
-# 06.12 (owner): three greetings from the greeting clip, in turn - first, second, third, again the first. No words of
-# gender (a visitor may be a woman). Their voice (Ermil) is made in advance, so they sound the moment he appears.
+# 06.12 (owner): the greetings from the greeting clip, in turn. No words of gender (a visitor may be a woman).
+# Their voice (Ermil) is made in advance, so they sound the moment he appears. 06.12 evening (owner listened and
+# chose two by ear, 8.8 s and 7.7 s): the first, rough one is gone; the second without the second «ты».
 OPENERS = [
-    "Приветствую тебя, путник! Я Квантареон. Рад, что ты здесь, у моего огонька. Здесь можно говорить открыто. "
-    "С чего начнём?",
-    "Приветствую тебя, путник! Я Квантареон. Неважно, кто ты и с чем ты пришёл, — здесь можно говорить открыто. "
+    "Приветствую тебя, путник! Я Квантареон. Неважно, кто ты и с чем пришёл, — здесь можно говорить открыто. "
     "Спрашивай, что тебя волнует.",
     "Приветствую тебя, путник! Я Квантареон. Здесь можно говорить открыто — о самом личном и сокровенном. "
     "С чего начнём?",
@@ -20,7 +19,7 @@ OPENERS = [
 FILLERS = [w.strip() for w in os.getenv(
     "TELEPAT_FILLERS", "Так, секунду.|Сейчас, дай подумать.|Хм, сейчас скажу.|Секунду.|Дай соберусь с мыслью.").split("|")
     if w.strip()]
-_turn = {"n": 0}                    # the greetings go in turn for everyone: 1, 2, 3, 1, ...
+_turn = {"n": 0}                    # the greetings go in turn for everyone: 1, 2, 1, 2, ...
 _last: dict[str, str] = {}          # the last opener per visitor - never the same twice in a row
 
 
@@ -56,7 +55,10 @@ THINK_PHRASE = os.getenv("TELEPAT_AVATAR_THINK_PHRASE", "Я рядом. Прод
 # 06.12 (owner: «первый - это естественный его голос… поставь 81 Гц»): on these solemn greetings Ermil sinks to
 # 66-77 Hz and sounds rough; each greeting gets its own lift (measured) so it sits at his natural ~81 Hz, as the old
 # «Привет, Влад…» did. Answers keep the usual -4.
-GREETING_PITCH = dict(zip(OPENERS, (9, 6, 4)))
+GREETING_PITCH = dict(zip(OPENERS, (2, 1)))
+# 06.12 evening (owner: «неравномерно - где-то ускоряет слова»): read as one piece, Yandex hurries some words. A
+# greeting is voiced sentence by sentence and joined with an even pause, exactly as the owner approved by ear.
+GREETING_GAP_SECONDS = 0.33
 _voices: dict[str, list[bytes]] = {}
 _preparing = False
 
@@ -96,12 +98,51 @@ async def prepare_voices(sample_rate_hertz: int = 24000) -> None:
                 if phrase in _voices:
                     continue
                 try:
-                    chunks = [c async for c in yandex_tts.stream_lpcm(
-                        phrase, language="ru", sample_rate_hertz=sample_rate_hertz, client=client,
-                        pitch_shift=pitch_for(text)) if c]
+                    if text in GREETING_PITCH:
+                        chunks = await _even_greeting(phrase, pitch_for(text), sample_rate_hertz, client)
+                    else:
+                        chunks = [c async for c in yandex_tts.stream_lpcm(
+                            phrase, language="ru", sample_rate_hertz=sample_rate_hertz, client=client,
+                            pitch_shift=pitch_for(text)) if c]
                 except Exception:
                     continue
                 if chunks:
                     _voices[phrase] = chunks
     finally:
         _preparing = False
+
+
+def _sentences(text: str) -> list[str]:
+    import re
+
+    return [s.strip() for s in re.findall(r"[^.!?…]+(?:\.\.\.|[.!?…])?", text) if s.strip()]
+
+
+def _trim(pcm: bytes, threshold: int = 300, sample_rate_hertz: int = 24000) -> bytes:
+    """Cut the silence Yandex leaves around one sentence (kept: 10 ms before, 20 ms after)."""
+    from array import array
+
+    a = array("h")
+    a.frombytes(pcm[: len(pcm) // 2 * 2])
+    loud = [i for i, v in enumerate(a) if abs(v) > threshold]
+    if not loud:
+        return pcm
+    start = max(0, loud[0] - sample_rate_hertz // 100)
+    end = min(len(a), loud[-1] + sample_rate_hertz // 50)
+    return a[start:end].tobytes()
+
+
+async def _even_greeting(phrase: str, pitch: int | None, sample_rate_hertz: int, client) -> list[bytes]:
+    from .yandex_tts import yandex_tts
+
+    gap = b"\x00\x00" * int(sample_rate_hertz * GREETING_GAP_SECONDS)
+    out: list[bytes] = []
+    for n, sentence in enumerate(_sentences(phrase)):
+        pcm = b"".join([c async for c in yandex_tts.stream_lpcm(
+            sentence, language="ru", sample_rate_hertz=sample_rate_hertz, client=client, pitch_shift=pitch) if c])
+        if not pcm:
+            raise RuntimeError("no voice for a greeting sentence")
+        if n:
+            out.append(gap)
+        out.append(_trim(pcm, sample_rate_hertz=sample_rate_hertz))
+    return out

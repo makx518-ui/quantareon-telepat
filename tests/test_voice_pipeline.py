@@ -1124,8 +1124,30 @@ def test_greetings_sit_at_natural_pitch():
     from telepat.voice import openers
     from telepat.voice.yandex_tts import yandex_tts
 
-    assert [openers.pitch_for(g) for g in openers.OPENERS] == [9, 6, 4]
+    assert [openers.pitch_for(g) for g in openers.OPENERS] == [2, 1]
     assert openers.pitch_for("Рад тебя слышать.") is None
     hints = yandex_tts.request_body("x", audio_format="lpcm", sample_rate_hertz=24000, pitch_shift=9)["hints"]
     assert {"pitchShift": 9} in hints
     assert {"pitchShift": -4} in yandex_tts.request_body("x", audio_format="lpcm")["hints"]
+
+
+
+def test_greeting_is_voiced_sentence_by_sentence_with_even_pauses(monkeypatch):
+    # 06.12 evening (owner): each sentence on its own, an even 0.33 s pause between them, the chosen pitch
+    import asyncio
+    from telepat.voice import openers
+    from telepat.voice.yandex_tts import yandex_tts
+
+    said = []
+
+    async def stream(phrase, *, language, sample_rate_hertz, client=None, pitch_shift=None):
+        said.append((phrase, pitch_shift))
+        yield b"\x00\x00" * 10 + b"\x10\x27" * 100 + b"\x00\x00" * 10
+
+    monkeypatch.setattr(yandex_tts, "stream_lpcm", stream)
+    chunks = asyncio.run(openers._even_greeting(openers.OPENERS[0], 3, 24000, None))
+    assert [p for p, _ in said] == ["Приветствую тебя, путник!", "Я Квантареон.",
+                                    "Неважно, кто ты и с чем пришёл, — здесь можно говорить открыто.",
+                                    "Спрашивай, что тебя волнует."]
+    assert {p for _, p in said} == {3}
+    assert len(chunks) == 7 and len(chunks[1]) == int(24000 * 0.33) * 2
