@@ -1183,3 +1183,34 @@ def test_first_haiku_on_anthropic_second_on_google_and_warm_up_works_for_haiku(m
     assert sent["provider"] == openrouter.FIRST_SERVERS and "thinking" not in sent and "reasoning" not in sent
     assert openrouter.server_ru("Anthropic") == "Anthropic" and openrouter.server_ru("Google") == "Google"
     assert voice_session.FIRST_PIECE_WORDS == 0       # the first sentence is not cut with a made-up comma
+
+
+def test_glue_says_the_shared_words_once():
+    # 06.12 (owner's log): «Да, пока все так же. Пока все так же. Жду перемен…»
+    from telepat.voice.speech_text import glue_text
+    assert glue_text("Да, пока все так же.", "Пока все так же. Жду перемен, напряжение большое.") == \
+        "Да, пока все так же. Жду перемен, напряжение большое."
+    assert glue_text("Ну, не знаю пока.", "Пытаюсь, не совсем получается.") == "Ну, не знаю пока. Пытаюсь, не совсем получается."
+
+
+def test_a_barge_in_about_the_old_answer_keeps_the_new_one():
+    # 06.12 (owner's log 20:45): «хочется» over the answer; his next words were answered, then the page's late
+    # «he speaks over it» cancelled that new answer - 13 s of silence
+    import asyncio
+    from types import SimpleNamespace
+    from telepat.voice.session import VoiceSession
+
+    s = VoiceSession.__new__(VoiceSession)
+    async def never():
+        await asyncio.sleep(10)
+    loop = asyncio.new_event_loop()
+    try:
+        task = loop.create_task(never())
+        s._response_task, s._active_turn_id = task, 9
+        s._audio_playback_active, s._playback_turn_id = True, 8      # the old answer (#8) still sounds
+        assert s._new_answer_thinking() is True
+        s._playback_turn_id = 9                                     # the new answer is already speaking
+        assert s._new_answer_thinking() is False
+        task.cancel()
+    finally:
+        loop.close()

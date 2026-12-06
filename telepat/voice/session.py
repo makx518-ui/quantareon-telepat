@@ -799,7 +799,19 @@ class VoiceSession:
             # 12.11: the page's detector heard a cough or a click, not a voice - he is not speaking
             self._speech_start_at = 0.0
         elif kind in {"barge_in", "stop"}:
-            await self._interrupt("сайт сообщил, что ты заговорил поверх него")
+            # 06.12 (owner's log 20:45: «хочется» over the answer, then «Хочется, чтобы правильно двигаться» was never
+            # answered - 13 s of silence): the page's «he speaks over it» came after the server had already begun the
+            # answer to his NEW words and cancelled that one. A signal about the old answer never touches a new one
+            # that is still being thought (no voice of it yet): only the old voice stops.
+            if kind == "barge_in" and self._new_answer_thinking():
+                self._trace("barge_in about the old answer - the new one is kept")
+                self._audio_playback_active = False
+                self._playback_turn_id = None
+                self._playback_until = 0.0
+                await self._send_quiet({"type": "tool", "text": "Старый ответ остановлен; ответ на твои новые слова "
+                                                                "не трогаю"})
+            else:
+                await self._interrupt("сайт сообщил, что ты заговорил поверх него")
         elif kind == "speech_start":
             # the browser detector hears him again (faster than the recognizer's words)
             self._last_interim_at = monotonic()
@@ -1367,6 +1379,14 @@ class VoiceSession:
             await self.websocket.send_json(message)
         except Exception:
             pass
+
+    def _new_answer_thinking(self) -> bool:
+        """An answer is being made for his latest words and none of its voice has been sent yet (the voice playing,
+        if any, belongs to an older turn)."""
+        if self._response_task is None or self._response_task.done():
+            return False
+        playing = self._playback_turn_id if self._audio_playback_active else None
+        return playing is None or playing != self._active_turn_id
 
     async def _interrupt(self, why: str = "перебивание") -> None:
         """Stop the current answer (generation and voice) and tell the browser."""

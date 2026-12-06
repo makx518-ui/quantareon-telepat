@@ -235,6 +235,17 @@ def glue_text(old: str, new: str) -> str:
         return new
     if old.startswith(new) or old.endswith(new):
         return old
+    # 06.12 (owner's log: «Да, пока все так же. Пока все так же. Жду перемен…»): the recognizer sent the end of the
+    # last piece again at the start of the next one - the words the two share are said once
+    def norm(w: str) -> str:
+        return re.sub(r"[^\wё]", "", w.lower().replace("ё", "е"))
+    ow, nw = old.split(), new.split()
+    on, nn = [norm(w) for w in ow], [norm(w) for w in nw]
+    if " ".join(nn).startswith(" ".join(on)):
+        return new
+    for k in range(min(len(ow), len(nw)), 1, -1):
+        if on[-k:] == nn[:k]:
+            return " ".join(ow + nw[k:]) if len(nw) > k else old
     return old + " " + new
 
 
