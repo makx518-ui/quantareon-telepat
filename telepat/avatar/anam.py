@@ -61,7 +61,7 @@ def configured() -> bool:
 
 
 def avatar_for(look: str | None, *, owner: bool = False) -> str:
-    if owner and look == "stars":
+    if look == "stars":                       # 06.12 (owner): the new card for everyone, the old one was deleted in Anam
         return OWNER_STARS_AVATAR_ID
     if look and look in LOOKS and look != "default":
         return os.getenv("TELEPAT_ANAM_AVATAR_ID_" + look.upper().replace("-", "_"), LOOKS[look])
