@@ -332,9 +332,21 @@ async def seans_order(request: Request) -> dict:
         raise HTTPException(status_code=429, detail="rate_limited", headers={"Retry-After": "60"})
     body = await _json(request)
     try:
-        return await seans.order(str(body.get("ot_kogo") or ""), owner=await _owner_of(body), ip=_ip(request))
+        out = await seans.order(str(body.get("ot_kogo") or ""), owner=await _owner_of(body), ip=_ip(request),
+                                place=_start_place(body))
     except seans.SeansError as exc:
         _seans_fail(exc)
+    # 06.12 (owner): «пока он оплатит, карта уже будет готова»: the chart of the second he pressed «Оплатить», at the
+    # place of the wheel on the wall, starts now - while he transfers the money
+    ref = out.pop("chart_ref", None)
+    if ref:
+        from telepat.astro import entry_notes
+        if entry_notes.enabled():
+            try:
+                await entry_notes.paid_chart(ref, start=True)
+            except Exception as exc:
+                logger.warning("The chart at «Оплатить» did not start: %s", type(exc).__name__)
+    return out
 
 
 @app.post("/seans/status")

@@ -180,7 +180,7 @@ async def _engine_status(order: str) -> dict:
     return r.json() if r.status_code == 200 else {}
 
 
-async def order(who: str, *, owner: bool, ip: str = "") -> dict:
+async def order(who: str, *, owner: bool, ip: str = "", place: dict | None = None) -> dict:
     """«Оплатить»: the order at the cash desk; the window shows the number and the bank. Влад: paid at once."""
     who = clean_who(who)
     if len(who) < 2:
@@ -197,6 +197,8 @@ async def order(who: str, *, owner: bool, ip: str = "") -> dict:
         # it is counted the moment he confirms his city, from this second, not from a later one
         s = {"id": secrets.token_hex(8), "kluch": secrets.token_urlsafe(18), "sozdan": _iso(now), "ot_kogo": who,
              "status": "zhdet", "vladelec": bool(owner), "sek": 0, "karta_v": _iso(now)}
+        if place is not None:                  # 06.12 (owner): the place of the wheel on the wall - no second question
+            s["chart_ref"] = {"key": "seans-" + s["id"], "iso": s["karta_v"], "place": place}
         if o:
             s["zakaz"] = o["nomer"]
             s["oplata"] = {"summa": o.get("summa"), "telefon": o.get("telefon"), "bank": o.get("bank"),
@@ -207,6 +209,8 @@ async def order(who: str, *, owner: bool, ip: str = "") -> dict:
         await _save(db)
         out = _public(s)
         out["kluch"] = s["kluch"]
+        if s.get("chart_ref"):
+            out["chart_ref"] = s["chart_ref"]
         if s.get("oplata"):
             out["oplata"] = s["oplata"]
         return out
