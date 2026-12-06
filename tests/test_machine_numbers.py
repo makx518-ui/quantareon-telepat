@@ -140,3 +140,17 @@ def test_the_log_of_05_12_20_36_phrases():
     assert M.render("Самое плотное из них в начале второго: давит ответственность.", T2)[0] == (
         "Самое плотное из них: давит ответственность.")
     assert M.render("В начале второй недели станет легче.", T2) == ("В начале второй недели станет легче.", [])
+
+
+def test_a_sentence_left_with_time_only_is_not_said_and_a_visitor_hears_no_house():
+    # 06.12 (Haiku probe: «…легче отпускать. С сегодняшнего дня», «четвёртый дом, в субботу (5 декабря)»)
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).parent))
+    import test_day_now as T
+    from telepat.astro import machine_numbers as M
+    tab = T.chart().labels(words=True)
+    said = M.render("Напряжение будет легче отпускать. С [[дом 4 с]] до [[дом 4 до]].", tab, no_sky=True)[0]
+    assert said == "Напряжение будет легче отпускать."
+    assert M.render("Напряжение уйдёт. С сегодняшнего дня", tab, no_sky=True)[0] == "Напряжение уйдёт."
+    assert "дом" not in tab["дом 4"] and "(" not in tab["дом 4"] and "дом" not in tab["дом сейчас"]
