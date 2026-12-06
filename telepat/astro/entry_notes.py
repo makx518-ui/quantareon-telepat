@@ -384,6 +384,26 @@ class EntryChart:
                 "«для главы» или «не цитируй» — не для тебя, просто говори смысл своими словами):\n"
                 + with_weekdays(self.srok, self.moment)) if self.srok else ""
 
+    async def fetch_days(self, text: str, today: date | None = None) -> list[str]:
+        """06.12 (owner): «если задан вопрос по определённому дню, тут же идёт запрос машине, машина выдаёт расчёт,
+        модель только читает». The days he named that the chart does not hold yet (up to three, at most a month ahead)
+        are counted by the engine now and join the chart's days. Returns the dates fetched, in words."""
+        if self.state != "ready" or not self.place:
+            return []
+        tz = ZoneInfo(self.place.get("tz") or "Europe/Samara")
+        today = today or datetime.now(timezone.utc).astimezone(tz).date()
+        have = {d for day in self.days or [] if (d := _day_date(day))}
+        wanted = [w for w in asked_dates(text, today) if w not in have and 0 <= (w - today).days <= 31][:3]
+        if not wanted:
+            return []
+        got = await asyncio.gather(*(day_from_engine(self.moment, self.place, w) for w in wanted), return_exceptions=True)
+        fetched = []
+        for w, days in zip(wanted, got):
+            if isinstance(days, list) and days:
+                self.days = sorted([*(self.days or []), *days], key=lambda d: _day_date(d) or date.max)
+                fetched.append(days[0].get("den", w.isoformat()))
+        return fetched
+
     def days_block(self, text: str, today: date | None = None) -> str:
         """The machine's days he asked about (tomorrow, this week, the 20th, Friday...)."""
         chosen = pick_days(text, self.days, today or datetime.now(
@@ -816,9 +836,26 @@ def _whole_sections(text: str) -> str:
     return text[:cut].strip() if cut > 0 else ""
 
 
+async def day_from_engine(moment: datetime, place: dict, day: date) -> list[dict]:
+    """06.12: one day counted by the engine from the chart of entry (POST /api/avatar/den) - the same day texts as
+    the chart's own days."""
+    body = {"iso": moment.isoformat(), "lat": place.get("lat"), "lon": place.get("lon"),
+            "tz_name": place.get("tz") or "Europe/Samara", "mesto": place.get("city") or "", "den": day.isoformat()}
+    async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=5.0)) as client:
+        r = await client.post(ENGINE_URL + "/api/avatar/den", json=body)
+    data = r.json()
+    if r.status_code != 200 or not data.get("ok"):
+        raise RuntimeError(f"engine day HTTP {r.status_code}")
+    return list(data.get("dni") or [])
+
+
 async def _engine(moment: datetime, place: dict) -> dict:
     body = {"iso": moment.isoformat(), "lat": place.get("lat"), "lon": place.get("lon"),
             "tz_name": place.get("tz") or "Europe/Samara", "mesto": place.get("city") or ""}
+    # 06.12 (owner): «30 дней заранее не писать; спросил про день — тут же запрос машине»: the chart of entry comes
+    # with today and tomorrow and the month's new/full Moons; any other day - day_from_engine() when he asks
+    if os.getenv("TELEPAT_ENGINE_FAST", "1") != "0":
+        body["bystro"] = True
     last = None
     for attempt in range(2):
         try:

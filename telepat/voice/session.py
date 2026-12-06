@@ -2239,6 +2239,16 @@ class VoiceSession:
                 # 05.12 (owner): where an answer waits is written on the board - the brain race and the queue
                 meta["on_event"] = lambda text, _t=turn_id: (asyncio.get_event_loop().create_task(
                     self._send_quiet({"type": "tool", "text": text})) if _t == self._active_turn_id else None)
+                # 06.12 (owner): «спросил про день — тут же запрос машине»: a day he named that the chart does not hold
+                # is counted by the engine now (a second or two), before the brain is asked
+                if transcript and self._entry is not None and getattr(self._entry, "state", "") == "ready":
+                    try:
+                        fetched = await asyncio.wait_for(self._entry.fetch_days(transcript), 8.0)
+                        if fetched:
+                            await self._send_quiet({"type": "tool", "text": "Машина посчитала день по запросу: "
+                                                                            + ", ".join(fetched)})
+                    except Exception as exc:
+                        logger.warning("Day on request failed: %s", type(exc).__name__)
                 stream = orchestrator.stream_chat(
                     ChatRequest(message=transcript, user_id=self.user_id, session_id=self.session_id,
                                 language=language, request_id=f"voice-{self._connection_id}-{turn_id}",

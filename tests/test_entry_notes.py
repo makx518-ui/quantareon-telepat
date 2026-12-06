@@ -639,3 +639,24 @@ def test_week_and_month_only_when_he_asks_about_the_future():
     assert "8 декабря" not in calm and "## 11. ПОРТРЕТ" in calm and "сам спросит о будущем" in calm
     assert "8 декабря" in c.prompt_block(with_period=True)
     assert E.wants_period("Хочу понять, что в перспективе") and not E.wants_period("Нагрузка большая, нервы")
+
+
+def test_a_day_he_names_is_counted_by_the_engine_on_request(monkeypatch):
+    # 06.12 (owner): «спросил про день — тут же запрос машине, машина выдаёт расчёт, модель только читает»
+    import asyncio
+    from datetime import date, datetime, timezone
+    from telepat.astro import entry_notes as EN
+    asked = []
+
+    async def fake_day(moment, place, day):
+        asked.append(day)
+        return [{"n": (day - date(2026, 12, 6)).days + 1, "den": f"{day.day} декабря 2026",
+                 "tekst": f"ДЕНЬ · {day.day} декабря · Луна в третьем доме корня"}]
+    monkeypatch.setattr(EN, "day_from_engine", fake_day)
+    c = EN.EntryChart.__new__(EN.EntryChart)
+    c.state, c.place, c.days = "ready", {"tz": "Europe/Moscow", "lat": 55.75, "lon": 37.62}, []
+    c.moment = datetime(2026, 12, 6, 5, 1, tzinfo=timezone.utc)
+    got = asyncio.run(c.fetch_days("А что будет 20 декабря?", today=date(2026, 12, 6)))
+    assert asked == [date(2026, 12, 20)] and got == ["20 декабря 2026"]
+    assert "Луна в третьем доме корня" in c.days_block("А что будет 20 декабря?", today=date(2026, 12, 6))
+    assert asyncio.run(c.fetch_days("А что будет 20 декабря?", today=date(2026, 12, 6))) == []   # already held

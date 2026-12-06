@@ -193,8 +193,10 @@ async def order(who: str, *, owner: bool, ip: str = "") -> dict:
     o = None if owner else await _engine_order(who, ip)
     async with _lock:
         db = await _load()
+        # 06.12 (owner): «как только нажал „Оплатить" — тут же делается карта»: the chart is of THIS second (karta_v);
+        # it is counted the moment he confirms his city, from this second, not from a later one
         s = {"id": secrets.token_hex(8), "kluch": secrets.token_urlsafe(18), "sozdan": _iso(now), "ot_kogo": who,
-             "status": "zhdet", "vladelec": bool(owner), "sek": 0}
+             "status": "zhdet", "vladelec": bool(owner), "sek": 0, "karta_v": _iso(now)}
         if o:
             s["zakaz"] = o["nomer"]
             s["oplata"] = {"summa": o.get("summa"), "telefon": o.get("telefon"), "bank": o.get("bank"),
