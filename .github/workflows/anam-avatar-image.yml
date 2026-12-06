@@ -1,0 +1,33 @@
+name: Anam - list avatars (read only)
+
+on:
+  push:
+    branches: [claude/inspiring-thompson-1b9iwr]
+    paths: ['.github/workflows/anam-avatar-image.yml']
+
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    steps:
+      - name: List
+        env:
+          ANAM_API_KEY: ${{ secrets.ANAM_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.error
+          key = os.environ.get("ANAM_API_KEY", "").strip().strip('"').strip("'")
+          if key.startswith("ANAM_API_KEY="):
+              key = key.split("=", 1)[1].strip()
+          def get(u):
+              try:
+                  return json.load(urllib.request.urlopen(urllib.request.Request("https://api.anam.ai/v1" + u, headers={"Authorization": f"Bearer {key}"}), timeout=60))
+              except urllib.error.HTTPError as e:
+                  return {"HTTP": e.code}
+          data = get("/avatars?perPage=100&onlyOwned=true")
+          items = data.get("data", data) if isinstance(data, dict) else data
+          for a in items if isinstance(items, list) else []:
+              print("AV", {k: v for k, v in a.items() if not (isinstance(v, str) and v.startswith("http"))})
+          for aid in ("b7fe83ac-b72e-473b-85fc-02129561f163", "6b1d3b16-5ddd-4b45-91ec-d4d460cc9724"):
+              d = get("/avatars/" + aid)
+              print("ONE", aid, {k: v for k, v in d.items() if not (isinstance(v, str) and v.startswith("http"))})
+          PY
