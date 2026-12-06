@@ -1,0 +1,30 @@
+name: Anam - delete Codex's new card 6b1d3b16
+
+on:
+  push:
+    branches: [claude/inspiring-thompson-1b9iwr]
+    paths: ['.github/workflows/anam-avatar-image.yml']
+
+jobs:
+  delete:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete
+        env:
+          ANAM_API_KEY: ${{ secrets.ANAM_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.error
+          key = os.environ.get("ANAM_API_KEY", "").strip().strip('"').strip("'")
+          if key.startswith("ANAM_API_KEY="):
+              key = key.split("=", 1)[1].strip()
+          def call(m, u):
+              try:
+                  r = urllib.request.urlopen(urllib.request.Request("https://api.anam.ai/v1" + u, method=m, headers={"Authorization": f"Bearer {key}"}), timeout=60)
+                  return r.status, r.read()
+              except urllib.error.HTTPError as e:
+                  return e.code, e.read()[:300]
+          print("DELETE", call("DELETE", "/avatars/6b1d3b16-5ddd-4b45-91ec-d4d460cc9724")[0])
+          s, b = call("GET", "/avatars/e56aed6d-635e-40b8-b24e-5cef4a360ad6")
+          print("OLD CARD", s, json.loads(b).get("displayName") if s == 200 else b)
+          PY
