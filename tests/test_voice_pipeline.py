@@ -929,7 +929,7 @@ def test_voice_waits_for_a_slow_yandex_as_the_old_avatar(monkeypatch) -> None:
 
     calls = []
 
-    async def stream(phrase, *, language, sample_rate_hertz, client):
+    async def stream(phrase, *, language, sample_rate_hertz, client, pitch_shift=None):
         calls.append(client)
         await asyncio.sleep(0.1)
         yield b"\x01\x00" * 4
@@ -1117,3 +1117,15 @@ def test_the_avatar_does_not_wait_for_the_chart_by_default() -> None:
     v._send_quiet = send
     asyncio.run(asyncio.wait_for(v._wait_for_chart_start(), 1.0))
     assert sent == []
+
+
+def test_greetings_sit_at_natural_pitch():
+    # 06.12 (owner): the greetings at ~81 Hz, as his natural voice; answers keep -4
+    from telepat.voice import openers
+    from telepat.voice.yandex_tts import yandex_tts
+
+    assert [openers.pitch_for(g) for g in openers.OPENERS] == [9, 6, 4]
+    assert openers.pitch_for("Рад тебя слышать.") is None
+    hints = yandex_tts.request_body("x", audio_format="lpcm", sample_rate_hertz=24000, pitch_shift=9)["hints"]
+    assert {"pitchShift": 9} in hints
+    assert {"pitchShift": -4} in yandex_tts.request_body("x", audio_format="lpcm")["hints"]

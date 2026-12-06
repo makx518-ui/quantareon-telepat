@@ -52,6 +52,7 @@ class YandexSpeechKitTTS:
         *,
         audio_format: str,
         sample_rate_hertz: int | None = None,
+        pitch_shift: int | None = None,
     ) -> dict:
         if audio_format == "mp3":
             spec = {"containerAudio": {"containerAudioType": "MP3"}}
@@ -70,7 +71,7 @@ class YandexSpeechKitTTS:
                 {"voice": self.voice},
                 {"role": self.emotion},
                 {"speed": self.speed},
-                {"pitchShift": self.pitch_shift},
+                {"pitchShift": self.pitch_shift if pitch_shift is None else pitch_shift},
             ],
             "outputAudioSpec": spec,
             "loudnessNormalizationType": "LUFS",
@@ -140,6 +141,7 @@ class YandexSpeechKitTTS:
         language: str = "ru",
         sample_rate_hertz: int = 24000,
         client: httpx.AsyncClient | None = None,
+        pitch_shift: int | None = None,
     ):
         """Raw PCM pieces as SpeechKit v3 sends them (the live avatar starts on the first piece).
         Pass a kept-open client to skip a new TLS handshake for every phrase."""
@@ -153,7 +155,7 @@ class YandexSpeechKitTTS:
         headers = {"Authorization": self._authorization()}
         if not self.api_key and self.folder_id:
             headers["x-folder-id"] = self.folder_id
-        body = self.request_body(clean, audio_format="lpcm", sample_rate_hertz=sample_rate_hertz)
+        body = self.request_body(clean, audio_format="lpcm", sample_rate_hertz=sample_rate_hertz, pitch_shift=pitch_shift)
         own = client is None
         http = client or httpx.AsyncClient(timeout=45.0)
         try:
