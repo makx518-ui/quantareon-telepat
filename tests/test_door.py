@@ -33,7 +33,7 @@ def test_face_needs_a_pass(monkeypatch):
     assert c.post("/avatar/anam/session", json={"pass": good}).json() == {"sessionToken": "t"}
 
 
-def test_new_stars_avatar_requires_an_owner_pass(monkeypatch):
+def test_new_stars_avatar_is_for_everyone(monkeypatch):
     monkeypatch.setattr(main.anam, "configured", lambda: True)
     monkeypatch.setenv("TELEPAT_ANAM_AVATAR_ID_STARS", "public-stars-id")
     monkeypatch.setenv("TELEPAT_ANAM_AVATAR_ID_CALM", "calm-id")
@@ -56,10 +56,10 @@ def test_new_stars_avatar_requires_an_owner_pass(monkeypatch):
     assert client.post(path, json={"look": "stars", "pass": owner_pass}).json() == {
         "avatarId": "6b1d3b16-5ddd-4b45-91ec-d4d460cc9724"
     }
+    # 06.12 (owner): visitors get the new card too - the old one was deleted in Anam
     assert client.post(path, json={"look": "stars", "pass": paid_pass, "owner": True}).json() == {
-        "avatarId": "public-stars-id"
+        "avatarId": "6b1d3b16-5ddd-4b45-91ec-d4d460cc9724"
     }
-    assert client.post(path, json={"look": "stars", "owner": True}).json() == {"avatarId": "public-stars-id"}
     assert client.post(path, json={"look": "calm", "pass": owner_pass}).json() == {"avatarId": "calm-id"}
 
 

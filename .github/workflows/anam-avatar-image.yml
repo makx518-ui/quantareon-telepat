@@ -1,4 +1,4 @@
-name: Anam - list personas (read only)
+name: Anam - delete the two unused Victor personas
 
 on:
   push:
@@ -6,28 +6,22 @@ on:
     paths: ['.github/workflows/anam-avatar-image.yml']
 
 jobs:
-  list:
+  delete:
     runs-on: ubuntu-latest
     steps:
-      - name: List
+      - name: Delete
         env:
           ANAM_API_KEY: ${{ secrets.ANAM_API_KEY }}
         run: |
           python3 - <<'PY'
-          import json, os, urllib.request
+          import os, urllib.request, urllib.error
           key = os.environ.get("ANAM_API_KEY", "").strip().strip('"').strip("'")
           if key.startswith("ANAM_API_KEY="):
               key = key.split("=", 1)[1].strip()
-          def get(u):
-              return json.load(urllib.request.urlopen(urllib.request.Request("https://api.anam.ai/v1" + u, headers={"Authorization": f"Bearer {key}"}), timeout=60))
-          data = get("/personas?perPage=100")
-          items = data.get("data", data) if isinstance(data, dict) else data
-          for p in items:
-              d = get("/personas/" + p["id"])
-              av = (d.get("avatar") or {}); vo = (d.get("voice") or {}); llm = (d.get("llm") or d.get("brain") or {})
-              print("PERSONA", d.get("id"), "|", d.get("name"), "| created", d.get("createdAt"), "| updated", d.get("updatedAt"),
-                    "| avatar", av.get("id") or d.get("avatarId"), av.get("displayName"),
-                    "| voice", vo.get("displayName") or vo.get("name") or d.get("voiceId"),
-                    "| llm", llm.get("displayName") or llm.get("name") or d.get("llmId"),
-                    "| keys", sorted(d.keys()))
+          for pid in ("ee896307-9eaa-4c64-b9a4-38b593beebcd", "718a33fa-ff4c-4200-8038-f48380314b74"):
+              req = urllib.request.Request("https://api.anam.ai/v1/personas/" + pid, method="DELETE", headers={"Authorization": f"Bearer {key}"})
+              try:
+                  print("DELETED", pid, urllib.request.urlopen(req, timeout=60).status)
+              except urllib.error.HTTPError as e:
+                  print("FAILED", pid, e.code, e.read()[:300])
           PY
