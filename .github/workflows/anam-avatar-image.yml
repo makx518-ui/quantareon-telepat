@@ -1,0 +1,36 @@
+name: Anam - fetch avatar image (read only)
+
+# Downloads the reference picture of the owner's new Anam card, so the site's star scene can lay it under the video.
+on:
+  push:
+    branches: [claude/inspiring-thompson-1b9iwr]
+    paths: ['.github/workflows/anam-avatar-image.yml']
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch
+        env:
+          ANAM_API_KEY: ${{ secrets.ANAM_API_KEY }}
+        run: |
+          mkdir out
+          python3 - <<'PY'
+          import json, os, urllib.request
+          key = os.environ.get("ANAM_API_KEY", "").strip().strip('"').strip("'")
+          if key.startswith("ANAM_API_KEY="):
+              key = key.split("=", 1)[1].strip()
+          req = urllib.request.Request("https://api.anam.ai/v1/avatars/6b1d3b16-5ddd-4b45-91ec-d4d460cc9724",
+                                       headers={"Authorization": f"Bearer {key}"})
+          data = json.load(urllib.request.urlopen(req, timeout=60))
+          print({k: (v if not isinstance(v, str) or len(v) < 60 else v[:60] + "...") for k, v in data.items()})
+          for k, v in data.items():
+              if isinstance(v, str) and v.startswith("http") and ("image" in k.lower() or "video" in k.lower()):
+                  ext = v.split("?")[0].rsplit(".", 1)[-1][:5]
+                  open(f"out/{k}.{ext}", "wb").write(urllib.request.urlopen(v, timeout=120).read())
+                  print("saved", k)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: avatar
+          path: out/
