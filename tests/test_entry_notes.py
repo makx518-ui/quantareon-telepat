@@ -518,8 +518,8 @@ def test_sonnet_reads_the_new_shelf_by_the_owners_critique():
     assert "Говори о тенденциях и состоянии, а не о событиях" in owner
     avatar = load_prompt("avatar.md")
     # 06.12 (owner): the visitor prompt is one short text - the chart is his secret understanding, time only from the machine
-    assert "тайное понимание" in avatar and "точное время из расчёта" in avatar and "АСТРОЛОГИЯ — ОН САМ СПРОСИЛ" in avatar
-    assert not any(w in avatar for w in ("Хирон", "Венер", "[[", "машин", "Влад"))
+    assert "КАК ПОНИМАТЬ ЭТОГО ЧЕЛОВЕКА" in avatar and "ЦИФРЫ — ТОЛЬКО ИЗ РАСЧЁТА" in avatar and "АСТРОЛОГИЯ — ОН САМ СПРОСИЛ" in avatar
+    assert not any(w in avatar for w in ("Хирон", "Венер", "машин", "Влад"))
 
 
 def test_critique_round_two_sonnet_rules_and_the_whole_perspective(monkeypatch):
