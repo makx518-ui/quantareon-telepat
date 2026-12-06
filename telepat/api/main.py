@@ -276,7 +276,7 @@ async def anam_session(request: Request) -> dict:
     except Exception:
         pass
     try:
-        return await anam.create_session_token(look, notes, expressivity, owner=who == "owner")
+        return await anam.create_session_token(look, notes, expressivity)
     except Exception as exc:
         raise HTTPException(status_code=502, detail="avatar_provider_unavailable") from exc
 
