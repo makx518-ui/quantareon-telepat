@@ -18,6 +18,18 @@ def _dates(text):
     return [E._day_date(d) for d in E.pick_days(text, DAYS, TODAY)]
 
 
+
+import pytest as _pytest_old_reader
+
+
+@_pytest_old_reader.fixture
+def sonnet_reader(monkeypatch):
+    """06.12: these tests pin the old reading (Sonnet, 13 sections) - still there with TELEPAT_ASTRO_READER=sonnet."""
+    from telepat.astro import entry_notes as _EN
+    monkeypatch.setattr(_EN, "READER", "sonnet")
+    monkeypatch.setattr(_EN, "_SECTIONS", _EN._SECTIONS_SONNET)
+    monkeypatch.setattr(_EN, "READER_NAME", "Сонет")
+
 def test_pick_days_words():
     assert _dates("а что завтра?") == [date(2026, 11, 14)]
     assert _dates("послезавтра как?") == [date(2026, 11, 15)]
@@ -87,7 +99,7 @@ def test_prompt_block_rules_and_progress():
     assert "ПЕРСПЕКТИВА НА 30 ДНЕЙ" in c.period_block()
 
 
-def test_stage_tells_the_truth_and_forbids_inventions():
+def test_stage_tells_the_truth_and_forbids_inventions(sonnet_reader):
     """13.11 (owner's test): «карта не пришла» -> the avatar made up «колесо не доходит до экрана»."""
     c = E.EntryChart(datetime(2026, 11, 13, 1, 18, tzinfo=timezone.utc), PLACE)
     c.notes, c.state, c.done = "## СУТЬ\nx\n## СФЕРЫ\ny", "reading", 2
@@ -128,7 +140,7 @@ def test_run_flow_with_fake_engine_and_sonnet(monkeypatch):
     assert "ФАКТ МАШИНЫ" in c.days_block("а завтра?", TODAY)
 
 
-def test_run_flow_engine_down(monkeypatch):
+def test_run_flow_engine_down(monkeypatch, sonnet_reader):
     told = []
 
     async def broken(moment, place):
@@ -172,7 +184,7 @@ def test_finished_chart_is_kept_after_the_server_sleeps():
     assert v and v[0]["zametki"] == "## СУТЬ\nx"
 
 
-def test_live_line_says_exactly_what_is_ready():
+def test_live_line_says_exactly_what_is_ready(sonnet_reader):
     """14.11 (owner's test): «Сонет дочитал все шесть разделов» at 0 of 6 - the line right before his words."""
     c = E.EntryChart(datetime(2026, 11, 14, 3, 51, tzinfo=timezone.utc), PLACE)
     c.state = "counting"
@@ -203,7 +215,7 @@ def test_live_line_goes_last_near_his_words():
     assert i > 2
 
 
-def test_a_silent_sonnet_is_cut_off_and_never_left_at_reading(monkeypatch):
+def test_a_silent_sonnet_is_cut_off_and_never_left_at_reading(monkeypatch, sonnet_reader):
     """14.11 (owner's test): the reading stood at «2 из 6» for 8 minutes - now silence ends it, with the reason."""
     told = []
 
@@ -424,7 +436,7 @@ def test_lunar_day_comes_from_the_machine_and_changes_at_moonrise(monkeypatch):
     assert snap["lunar_day"] == 14 and snap["lunar_day_till"].startswith("2026-11-23")
 
 
-def test_the_reading_prompt_follows_the_site_day_method():
+def test_the_reading_prompt_follows_the_site_day_method(sonnet_reader):
     """23.11: the notes prompt reads the chart the way the site's day horoscope does."""
     from telepat.config.prompt_loader import load_prompt
     text = load_prompt("astro_notes.md")
@@ -468,7 +480,7 @@ def test_past_sky_events_are_marked():
     assert out[1].endswith("(уже было)") and out[2].endswith("(уже в силе весь день)") and "(уже" not in out[3]
 
 
-def test_a_section_with_another_dash_is_not_missing():
+def test_a_section_with_another_dash_is_not_missing(sonnet_reader):
     """23.11 (owner's test): «ЛУНА – ЭМОЦИОНАЛЬНЫЙ ФОН» (en dash) counted as missing - the avatar lost the Moon."""
     c = E.EntryChart(datetime(2026, 11, 23, 5, 46, tzinfo=timezone.utc), PLACE)
     heads = [h.replace(" — ", " – ") for h in E._SECTIONS]

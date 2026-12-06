@@ -18,7 +18,7 @@ from telepat.config.prompt_loader import load_prompt
 logger = logging.getLogger(__name__)
 
 OPENROUTER = "https://openrouter.ai/api/v1/chat/completions"
-MODEL = os.getenv("TELEPAT_PSY_MODEL", "anthropic/claude-sonnet-5.5")
+MODEL = os.getenv("TELEPAT_PSY_MODEL", "anthropic/claude-haiku-5.5")   # 06.12 (owner): Haiku everywhere
 EFFORT = os.getenv("TELEPAT_PSY_EFFORT", "medium")
 MAX_TOKENS = int(os.getenv("TELEPAT_PSY_MAX_TOKENS", "2500"))
 TIMEOUT = float(os.getenv("TELEPAT_PSY_TIMEOUT", "60"))

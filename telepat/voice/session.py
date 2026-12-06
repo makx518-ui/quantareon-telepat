@@ -1507,7 +1507,8 @@ class VoiceSession:
         if self._entry is not None and self._entry.notes:
             # 05.12 (self-check): a visitor's talk - the psychologist reads the brief in plain words, not the sky
             portrait = (supervisor.section(self._entry.notes, "ПСИХОЛОГИЧЕСКИЙ ПОРТРЕТ") if self.persona_owner else
-                        supervisor.section(self._entry.notes, "СВОДКА ДЛЯ ЖИВОГО РАЗГОВОРА")
+                        supervisor.section(self._entry.notes, "ПСИХОЛОГИЧЕСКИЙ ПОРТРЕТ")
+                        or supervisor.section(self._entry.notes, "СВОДКА ДЛЯ ЖИВОГО РАЗГОВОРА")
                         or supervisor.section(self._entry.notes, "РАССКАЗ О ДНЕ"))
         began = monotonic()
         notes = await supervisor.read(self._dialog[-30:], portrait, self._psy_notes, session_id=self.session_id)
@@ -1647,7 +1648,7 @@ class VoiceSession:
             await self._send_quiet({"type": "tool", "text": text})
         if self._entry.state == "ready":
             self._trace("entry chart already at hand", self._entry.state)
-            board(("ОБОРВАЛАСЬ — " + self._entry.broken if self._entry.broken else "уже готова (Сонет прочитал)")
+            board(("ОБОРВАЛАСЬ — " + self._entry.broken if self._entry.broken else f"уже готова ({entry_notes.READER_NAME} прочитал)")
                   + (f" · ${self._entry.cost:.2f}" if self._entry.cost else ""))
             return
         if self._entry.state in ("reading", "counting"):
@@ -1731,8 +1732,11 @@ class VoiceSession:
         # sky himself - this turn the brain gets the astrological part of Sonnet's reading to answer from (nothing made up)
         self._sky_ok = bool(visitor and _ASKS_SKY.search(transcript or ""))
         if self._sky_ok:
-            astro = "\n\n".join(x for x in (entry_notes._section(self._entry.notes, t) for t in (
-                "НАМЕРЕНИЕ", "КАРМИЧЕСКАЯ ОСЬ", "ЛУНА", "СОЛНЦЕ", "ПЛАНЕТЫ", "НЕРВ ДНЯ", "СЦЕНАРИЙ НЕДЕЛИ")) if x)
+            # 06.12: the Haiku reader's sections (with their «Основание» in the sky's words), else the old ones
+            titles = (("НАМЕРЕНИЕ", "ОТКУДА И КУДА", "ЧУВСТВА", "ЛИЧНОСТЬ", "ПЛАНЕТЫ", "РЕЗЮМЕ ДНЯ", "НЕРВ ДНЯ")
+                      if entry_notes._section(self._entry.notes, "ОТКУДА И КУДА") else
+                      ("НАМЕРЕНИЕ", "КАРМИЧЕСКАЯ ОСЬ", "ЛУНА", "СОЛНЦЕ", "ПЛАНЕТЫ", "НЕРВ ДНЯ", "СЦЕНАРИЙ НЕДЕЛИ"))
+            astro = "\n\n".join(f"{t}: {x}" for t in titles if (x := entry_notes._section(self._entry.notes, t)))
             if astro:
                 out["astro_days"] = ("АСТРОЛОГИЯ — ОН САМ СПРОСИЛ (разбор его карты; отвечай по нему понятно и коротко, "
                                      "время и даты — только метками, ничего сверх этого не придумывай; потом — к нему):\n" + astro)

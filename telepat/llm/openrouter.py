@@ -78,7 +78,8 @@ class OpenRouterConversationProvider(ConversationProvider):
 
     @property
     def model(self) -> str:
-        return os.getenv("TELEPAT_AVATAR_OPENROUTER_MODEL", "anthropic/claude-sonnet-5.5")
+        # 06.12 (owner): «Хайку основная модель и на трактовке, и на голосе» - the OpenRouter brain of the talk is Haiku 5.5
+        return os.getenv("TELEPAT_AVATAR_OPENROUTER_MODEL", "anthropic/claude-haiku-5.5")
 
     def _payload(self, context: ContextPacket, *, stream: bool) -> dict:
         return {

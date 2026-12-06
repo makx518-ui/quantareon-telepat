@@ -155,7 +155,9 @@ class LLMRouter:
         # 12.11 (owner): Sonnet -> (a second Sonnet, in the race) -> Qwen -> GPT-120; Qwen -> GPT-120;
         # GPT -> Qwen
         if brain == "sonnet":
-            return ["openrouter", "qwen", "groq", *rest]
+            # 06.12 (owner): «Хайку основная, GPT-120 на Groq — запасная: если отвалилось, подключается Groq, это
+            # разные сервисы» - Haiku (OpenRouter) -> GPT-120 (Groq) -> Qwen (Groq)
+            return ["openrouter", "groq", "qwen", *rest]
         # 05.12 (owner's log 10:01: 22 s of silence at «думает», then a normal answer): Qwen, its second try and
         # GPT are all on Groq - when Groq hangs they hang together. Sonnet on OpenRouter (another service) is the
         # race's backup after 5 s; the other Groq brain stays behind it.
@@ -292,8 +294,9 @@ async def _rest_with_rescue(router: "LLMRouter", context: ContextPacket, meta: d
     raise TimeoutError("the answer stopped in the middle and no brain could go on")
 
 
-_BRAIN_RU = {"qwen": "Квин", "qwen2": "второй Квин", "groq": "GPT", "groq2": "второй GPT", "openrouter": "Сонет",
-             "openrouter2": "второй Сонет", "gemini": "Gemini", "openai": "OpenAI", "claude": "Claude"}
+_OR = "Хайку" if "haiku" in os.getenv("TELEPAT_AVATAR_OPENROUTER_MODEL", "anthropic/claude-haiku-5.5") else "Сонет"
+_BRAIN_RU = {"qwen": "Квин", "qwen2": "второй Квин", "groq": "GPT", "groq2": "второй GPT", "openrouter": _OR,
+             "openrouter2": "второй " + _OR, "gemini": "Gemini", "openai": "OpenAI", "claude": "Claude"}
 
 
 def _tell(meta: dict, text: str) -> None:
@@ -328,8 +331,9 @@ async def _race_stream_impl(router: "LLMRouter", context: ContextPacket, meta: d
         second_after = float(os.getenv("TELEPAT_AVATAR_QWEN_SECOND_AFTER", "2.0"))
         gpt_after = float(os.getenv("TELEPAT_AVATAR_QWEN_HEDGE_AFTER", "5.0"))
     else:
-        second_after = float(os.getenv("TELEPAT_AVATAR_SONNET_SECOND_AFTER", "1.5"))
-        gpt_after = float(os.getenv("TELEPAT_AVATAR_HEDGE_AFTER", "6.0"))
+        # 06.12 (owner): Haiku silent 1.5 s -> GPT-120 on Groq (another service) at once; a second Haiku after 3 s
+        second_after = float(os.getenv("TELEPAT_AVATAR_SONNET_SECOND_AFTER", "3.0"))
+        gpt_after = float(os.getenv("TELEPAT_AVATAR_HEDGE_AFTER", "1.5"))
     give_up = float(os.getenv("TELEPAT_AVATAR_RACE_GIVE_UP", "14.0"))
     sonnet = router.get(first)
     if sonnet is None or not sonnet.configured:
