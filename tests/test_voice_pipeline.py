@@ -1151,3 +1151,35 @@ def test_greeting_is_voiced_sentence_by_sentence_with_even_pauses(monkeypatch):
                                     "Спрашивай, что тебя волнует."]
     assert {p for _, p in said} == {3}
     assert len(chunks) == 7 and len(chunks[1]) == int(24000 * 0.33) * 2
+
+
+def test_first_haiku_on_anthropic_second_on_google_and_warm_up_works_for_haiku(monkeypatch):
+    # 06.12 (owner): the first Haiku pinned to Anthropic (its cache always there), the second to Google; the warm-up
+    # must not send Sonnet's thinking settings (Haiku answered 400 and the warm-up did nothing)
+    import asyncio, json
+    from telepat.llm import openrouter
+    from telepat.voice import session as voice_session
+
+    p = openrouter.OpenRouterConversationProvider()
+    assert openrouter.FIRST_SERVERS == {"order": ["anthropic"], "allow_fallbacks": False}
+    assert p.second()._servers == {"order": ["google-vertex"], "allow_fallbacks": False}
+    sent = {}
+
+    class R:
+        status_code = 200
+        async def aiter_lines(self):
+            yield 'data: {"id": "x", "provider": "Anthropic", "choices": [{"delta": {"content": "П"}}]}'
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+
+    class H:
+        def stream(self, method, url, headers=None, json=None):
+            sent.update(json); return R()
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "x")
+    monkeypatch.setattr(openrouter, "_http", lambda: H())
+    res = asyncio.run(openrouter.warm(owner=False))
+    assert res == {"ok": True, "server": "Anthropic"}
+    assert sent["provider"] == openrouter.FIRST_SERVERS and "thinking" not in sent and "reasoning" not in sent
+    assert openrouter.server_ru("Anthropic") == "Anthropic" and openrouter.server_ru("Google") == "Google"
+    assert voice_session.FIRST_PIECE_WORDS == 0       # the first sentence is not cut with a made-up comma

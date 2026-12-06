@@ -25,7 +25,7 @@ def test_the_cost_of_a_talk_and_of_ten_minutes(monkeypatch):
     assert abs(p["groq"] - (100_000 * 0.80 + 10_000 * 4.00) / 1e6) < 1e-9
     assert c.yandex_requests == 40 and abs(p["yandex_rub"] - 6.4) < 1e-9
     line = c.line()
-    assert line.startswith("Цена разговора за 5,0 мин: Сонет и всё в OpenRouter 20,0 ₽")
+    assert line.startswith("Цена разговора за 5,0 мин: Хайку (OpenRouter) 20,0 ₽")
     assert "карта 27,2 ₽" in line and "За 10 минут в этом темпе ≈" in line and "из 500 ₽" in line
     c.close()
     T.add_openrouter("s-cost", 1.0)                             # after the talk - nothing

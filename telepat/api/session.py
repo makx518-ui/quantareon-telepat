@@ -150,6 +150,17 @@ async def bootstrap_session(
             _keep_task(asyncio.create_task(openers.prepare_voices()))
     except Exception:
         pass
+    # 06.12 (owner: «пока идёт надпись „Квантареон подключается“, там сразу и прогрев»): the moment the page asks for a
+    # session, both avatar descriptions (his and a visitor's - who it is, is known only later) go into the first
+    # Haiku's cache on Anthropic, so his first question is answered as fast as the rest
+    try:
+        from telepat.core import avatar_brain
+        from telepat.llm import openrouter
+        if await avatar_brain.get_brain() == "sonnet":
+            for owner in (True, False):
+                _keep_task(asyncio.create_task(openrouter.warm(owner=owner, session_id=session.session_id)))
+    except Exception:
+        pass
     astro_task = None
 
     if request.birth is not None:

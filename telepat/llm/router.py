@@ -394,10 +394,14 @@ async def _race_stream_impl(router: "LLMRouter", context: ContextPacket, meta: d
         return
     name, candidate, sink, pieces, piece = winner
     meta["first_token_ms"] = round((perf_counter() - started) * 1000)
-    if name != one or meta["first_token_ms"] > 3000:
-        _tell(meta, f"Мозг: ответил {_BRAIN_RU.get(name, name)} через {meta['first_token_ms'] / 1000:.1f} с")
+    # 06.12 (owner): «всё написать в табло» - every answer: which brain, on which server, how fast
+    where = ""
+    if name in ("openrouter", "openrouter2"):
+        from telepat.llm.openrouter import server_ru
+        where = f" ({server_ru(sink.get('server'))})" if sink.get("server") else ""
+    _tell(meta, f"Мозг: ответил {_BRAIN_RU.get(name, name)}{where} через {meta['first_token_ms'] / 1000:.1f} с")
     if name == two:
-        meta["route"] = {"openrouter": "первый Sonnet залип — ответил второй",
+        meta["route"] = {"openrouter": "первый Хайку молчал — ответил второй",
                          "qwen": "первый Квин залип — ответил второй"}.get(one, "первый GPT залип — ответил второй")
         name = one
     elif name != one:

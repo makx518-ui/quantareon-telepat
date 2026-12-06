@@ -178,13 +178,13 @@ class EntryChart:
         if self.state in ("new", "counting"):
             return "машина считает карту входа (этап 1: «Считаю карту входа»)"
         if self.state == "reading" and not self.notes:
-            return (f"карта посчитана (этап 2: «Карта входа посчитана»), Сонет начал писать заметки — "
+            return (f"карта посчитана (этап 2: «Карта входа посчитана»), {READER_NAME} начал писать заметки — "
                     f"готово 0 из {len(_SECTIONS)}")
         if self.state == "reading":
-            return (f"Сонет пишет заметки (этап 3: «Сонет читает карту») — готово {self.done} из "
+            return (f"{READER_NAME} пишет заметки (этап 3: «{READER_NAME} читает карту») — готово {self.done} из "
                     f"{len(_SECTIONS)}")
         if self.state == "ready":
-            return "всё готово (этап 4: «Сонет прочитал карту входа»)"
+            return f"всё готово (этап 4: «{READER_NAME} прочитал карту входа»)"
         return "не удалось (на экране: «Карта входа: не удалось») — заметок нет"
 
     def _stage_block(self, owner: bool) -> str:
@@ -194,10 +194,10 @@ class EntryChart:
             return ("ЗАМЕТКИ ПО НЕБУ СЕКУНДЫ ЕГО ВХОДА — для тебя одного. Вслух о них, о том, как и кем они пишутся, "
                     "не говори. Готовы ли они — только в строке «СЕЙЧАС» перед его словами; в интернете их нет.")
         return ("КАРТА ВХОДА — КАК ОНА УСТРОЕНА НА САМОМ ДЕЛЕ. Это не картинка и не колесо: машина считает положение "
-                "неба на секунду его входа, потом Сонет пишет по ней текстовые заметки для тебя, "
+                f"неба на секунду его входа, потом {READER_NAME} пишет по ней текстовые заметки для тебя, "
                 f"{len(_SECTIONS)} разделов. Где она сейчас — в строке «СЕЙЧАС» перед его репликой. У Влада на "
-                "странице окно этапов: «Считаю карту входа» → «Карта входа посчитана» → «Сонет читает карту: готово "
-                f"разделов N из {len(_SECTIONS)}» → «Сонет прочитал карту входа». Про карту отвечай сразу, по строке "
+                f"странице окно этапов: «Считаю карту входа» → «Карта входа посчитана» → «{READER_NAME} читает карту: готово "
+                f"разделов N из {len(_SECTIONS)}» → «{READER_NAME} прочитал карту входа». Про карту отвечай сразу, по строке "
                 "«СЕЙЧАС»; в интернете её нет. Не выдумывай устройства: ни экранов, ни колёс, ни сбоев, которых нет в "
                 "строке. Карта построена на уже прошедшую секунду входа: дни до входа не считай.")
 
@@ -285,7 +285,7 @@ class EntryChart:
         written = {_letters(h) for h in have}
         missing = [x for x in _SECTIONS if _letters(x) not in written]
         n = len(_SECTIONS)
-        who = "Сонет" if owner else "заметки"
+        who = READER_NAME if owner else "заметки"
         head = "СЕЙЧАС (верь только этой строке; что говорилось в прошлых разговорах — устарело): "
         if self.state in ("new", "counting"):
             return head + ("машина ещё считает карту, заметок нет." if owner else
@@ -295,7 +295,7 @@ class EntryChart:
                            "заметок по небу нет — работай как психолог, по тому, что слышишь.")
         if self.state == "reading":
             got = ("готовы: " + ", ".join(have) + "; ещё нет: " + ", ".join(missing)) if have else "ни одного раздела ещё нет"
-            return (head + (f"Сонет пишет заметки, готово {len(have)} из {n} — {got}. " if owner else
+            return (head + (f"{READER_NAME} пишет заметки, готово {len(have)} из {n} — {got}. " if owner else
                             f"заметки ещё пишутся ({got}). ")
                     + "Полной картины у тебя нет: опирайся только на готовое и на то, что слышишь.")
         if missing:
@@ -303,7 +303,7 @@ class EntryChart:
                     + (f", дальше оборвалось — {self.broken or 'без причины'}" if owner else "")
                     + f". Разделов {', '.join(missing)} нет — не выдумывай их.")
         return head + ("заметки готовы, все разделы у тебя выше." if not owner else
-                       f"готова: Сонет прочитал все {n} разделов, они у тебя выше.")
+                       f"готова: {READER_NAME} прочитал все {n} разделов, они у тебя выше.")
 
     def machine_facts(self) -> dict:
         """05.12 (owner: «все цифры машинные»): the machine's numbers of this chart, from the machine's text only; an
@@ -463,10 +463,10 @@ class EntryChart:
             seen = len(self.board)
             if self.state == "ready":
                 await notify(("Карта входа: ОБОРВАЛАСЬ — " + self.broken if self.broken else
-                              "Карта входа: уже готова (Сонет прочитал)") + (f" · ${self.cost:.2f}" if self.cost else ""))
+                              f"Карта входа: уже готова ({READER_NAME} прочитал)") + (f" · ${self.cost:.2f}" if self.cost else ""))
                 return
             await notify("Карта входа: " + ("машина ещё считает" if self.state in ("new", "counting")
-                                            else f"Сонет пишет, готово {self.done} из {len(_SECTIONS)}"))
+                                            else f"{READER_NAME} пишет, готово {self.done} из {len(_SECTIONS)}"))
         until = time.time() + 20 * 60
         while time.time() < until:
             snap = await _snap_get(self.key)
@@ -508,7 +508,7 @@ class EntryChart:
                 self.notes, n = fixed
                 await notify(f"Машина сверила карту входа: правок {n}")
             self.state = "ready"
-            await notify(("Карта входа ОБОРВАЛАСЬ — " + self.broken if self.broken else "Сонет прочитал карту входа")
+            await notify(("Карта входа ОБОРВАЛАСЬ — " + self.broken if self.broken else f"{READER_NAME} прочитал карту входа")
                          + (f" · ${self.cost:.2f}" if self.cost else ""))
             await _keep(self)
         except asyncio.CancelledError:

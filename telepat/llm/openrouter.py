@@ -41,6 +41,20 @@ def _no_upfront_thinking() -> dict:
     return {"thinking": {"type": "between_tools"}}
 
 
+# 06.12 (owner: «закрепи Хайку за Антропиком, второго — на Гугле»): the first Haiku always on Anthropic's servers, so
+# its cache (the avatar description, the chart notes) is always there; the second one, asked when the first is silent
+# 2 s, always on Google's - a really separate road. Before, OpenRouter chose «the fastest now», and a question that
+# landed on another server than the last one read the whole description again (2-3 s).
+FIRST_SERVERS = {"order": [os.getenv("TELEPAT_OPENROUTER_FIRST", "anthropic")], "allow_fallbacks": False}
+SECOND_SERVERS = {"order": [os.getenv("TELEPAT_OPENROUTER_SECOND", "google-vertex")], "allow_fallbacks": False}
+SERVER_RU = {"anthropic": "Anthropic", "google-vertex": "Google", "google": "Google", "amazon-bedrock": "Amazon",
+             "amazon bedrock": "Amazon", "google vertex": "Google"}
+
+
+def server_ru(name: str | None) -> str:
+    return SERVER_RU.get((name or "").strip().lower(), name or "?")
+
+
 def _cached(messages: list[dict]) -> list[dict]:
     """The avatar description (the first system message) is marked for the Anthropic cache.
     13.11: the entry-chart notes right after it are marked too - the same for the whole talk."""
@@ -61,12 +75,12 @@ class OpenRouterConversationProvider(ConversationProvider):
     endpoint = "https://openrouter.ai/api/v1/chat/completions"
 
     def __init__(self, servers: dict | None = None) -> None:
-        self._servers = servers          # which OpenRouter servers; None - the fastest one now
+        self._servers = servers          # which OpenRouter servers; None - the first Haiku's own (Anthropic)
 
     def second(self) -> "OpenRouterConversationProvider":
         """12.11 (owner): the second Sonnet, asked when the first one is stuck - on other servers
         (the first one usually lands on Azure; a stuck server is a random hiccup on their side)."""
-        return OpenRouterConversationProvider(servers={"order": ["google-vertex", "anthropic", "amazon-bedrock"]})
+        return OpenRouterConversationProvider(servers=SECOND_SERVERS)
 
     @property
     def configured(self) -> bool:
@@ -88,7 +102,7 @@ class OpenRouterConversationProvider(ConversationProvider):
             "temperature": 0.55,
             "max_tokens": 1500,   # 15.11 (owner): a full answer must fit, not be cut at ~700 tokens
             "reasoning": {"effort": os.getenv("TELEPAT_AVATAR_OPENROUTER_REASONING", "low")},
-            "provider": self._servers or {"sort": "latency"},
+            "provider": self._servers or FIRST_SERVERS,
             "usage": {"include": True},
             "stream": stream,
             **_no_upfront_thinking(),
@@ -131,6 +145,8 @@ class OpenRouterConversationProvider(ConversationProvider):
                     if chunk.get("error"):
                         raise RuntimeError(str(chunk["error"])[:200])
                     seen["id"] = seen["id"] or chunk.get("id")
+                    if usage_sink is not None and chunk.get("provider") and "server" not in usage_sink:
+                        usage_sink["server"] = chunk["provider"]       # 06.12 (owner): which server answered
                     usage = chunk.get("usage")
                     if usage and usage.get("cost") is not None and not seen["cost"]:
                         seen["cost"] = True              # 05.12 (owner): the talk's cost on his board
@@ -154,8 +170,10 @@ class OpenRouterConversationProvider(ConversationProvider):
 
 
 async def warm(*, owner: bool, session_id: str | None = None) -> dict:
-    """While the greeting plays: open the connection and put the avatar description into the cache.
-    Only the description is read (the answer is cut at its first piece) - about 0.5 ₽ once per talk."""
+    """While «Квантареон подключается…» is on the screen and the greeting plays: open the connection and put the avatar
+    description into the cache of the first Haiku's server (Anthropic). Only the description is read (the answer is cut
+    at its first piece) - kopecks once per talk. 06.12: before, the warm-up sent Sonnet's thinking settings - Haiku
+    answered HTTP 400, the warm-up silently did nothing, and the first question read everything cold."""
     key = OpenRouterConversationProvider._key()
     if not key:
         return {"ok": False}
@@ -166,21 +184,25 @@ async def warm(*, owner: bool, session_id: str | None = None) -> dict:
     payload = {
         "model": provider.model,
         "messages": _cached([{"role": "system", "content": text}, {"role": "user", "content": "Привет."}]),
-        "max_tokens": 1200, "reasoning": {"effort": "low"}, "provider": {"sort": "latency"},
-        "usage": {"include": True}, "stream": True, **_no_upfront_thinking(),
+        "max_tokens": 16, "provider": FIRST_SERVERS, "usage": {"include": True}, "stream": True,
     }
+    if "haiku" not in provider.model:
+        payload.update({"max_tokens": 1200, "reasoning": {"effort": "low"}, **_no_upfront_thinking()})
     try:
         async with _http().stream("POST", provider.endpoint, headers=provider._headers(), json=payload) as r:
             if r.status_code != 200:
                 return {"ok": False, "status": r.status_code}
+            server = None
             async for line in r.aiter_lines():
                 if line.startswith("data:") and '"choices"' in line:
                     try:
                         from telepat.observability import talk_cost
-                        talk_cost.later(session_id, json.loads(line[5:]).get("id"))
+                        chunk = json.loads(line[5:])
+                        server = chunk.get("provider")
+                        talk_cost.later(session_id, chunk.get("id"))
                     except Exception:
                         pass
                     break                    # the description is read and cached - enough
-        return {"ok": True}
+        return {"ok": True, "server": server}
     except Exception as exc:
         return {"ok": False, "error": type(exc).__name__}

@@ -151,9 +151,9 @@ class TalkCost:
         ten = talk_rub / m * 10 + p["chart"] * self.rate
         rub = lambda x: (f"{x:.1f}".replace(".", ",")) + " ₽"
         r = lambda usd_: rub(usd_ * self.rate)
-        return (f"Цена разговора за {rub(p['minutes'])[:-2]} мин: Сонет и всё в OpenRouter "
+        return (f"Цена разговора за {rub(p['minutes'])[:-2]} мин: Хайку (OpenRouter) "
                 + (r(p["openrouter"]) if p["openrouter"] is not None else "не прочитан")
-                + f" · Квин и GPT ≈ {r(p['groq'])} · голос Яндекса {rub(p['yandex_rub'])} ({self.yandex_requests} запросов)"
+                + f" · GPT на Groq ≈ {r(p['groq'])} · голос Яндекса {rub(p['yandex_rub'])} ({self.yandex_requests} запросов)"
                 + f" · распознавание {r(p['deepgram'])} · лицо Anam {r(p['anam'])} · сервер {r(p['server'])}"
                 + (f" · карта {r(p['chart'])}" if p["chart"] else "")
                 + f" — всего {total_rub:.0f} ₽. За 10 минут в этом темпе ≈ {ten:.0f} ₽ из {TALK_PRICE_RUB:.0f} ₽ "
