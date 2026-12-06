@@ -501,6 +501,7 @@ class EntryChart:
             await notify(f"Карта входа посчитана: асцендент {self.asc}")
             self.state = "reading"
             await self._read(data.get("polka", ""), notify)
+            await self._guard(data.get("polka", ""), notify)
             # 22.11 (owner): «аватар как суточный» - the notes pass the day's machine check (degrees, aspects,
             # «на асценденте») on the engine; no answer - the notes stay as Sonnet wrote them
             fixed = await _sverka(self.moment, self.place, self.notes)
@@ -523,11 +524,58 @@ class EntryChart:
             await notify(f"Карта входа: оборвалось на {self.done} из {len(_SECTIONS)} — {self.broken}")
             await _keep(self)
 
+    async def _guard(self, polka: str, notify) -> None:
+        """06.12 (owner: «такие ошибки непростительны»): every tie of two points in the notes is checked against the
+        machine's own aspects. A wrong section goes back to the reader once with its errors named; what is still wrong
+        after that is taken out. Never breaks the reading: any failure leaves the notes as they are."""
+        from telepat.astro import aspect_guard
+        try:
+            aspects = aspect_guard.parse(polka)
+            errors = aspect_guard.check(self.notes, aspects)
+            n = sum(len(v) for v in errors.values())
+            if not errors:
+                await notify("Машина проверила связи планет в заметках: ошибок 0")
+                return
+            await notify(f"Машина проверила связи планет: ошибок {n} в разделах «" + "», «".join(errors)
+                         + "» — отдаю на переписку")
+            ask = ("МАШИНА ПРОВЕРИЛА ТВОИ ЗАМЕТКИ И НАШЛА ОШИБКИ В СВЯЗЯХ МЕЖДУ ТОЧКАМИ:\n"
+                   + "\n".join(f"## {t}\n" + "\n".join("- " + e for e in errs) for t, errs in errors.items())
+                   + "\n\nПерепиши ТОЛЬКО эти разделы, целиком, с теми же заголовками «## …» и по тем же правилам. "
+                     "О связи двух точек пиши только так, как она есть у машины (список «ГЛАВНЫЕ СВЯЗИ ПО РАЗДЕЛАМ» и "
+                     "полочка), и в её характере: секстиль и трин — помощь, квадрат и оппозиция — спор, соединение — "
+                     "слияние. Нет аспекта — нет и связи. Больше ничего не пиши.")
+            body = {"model": NOTES_MODEL, "max_tokens": 3000, "temperature": 0.4, "usage": {"include": True},
+                    "messages": self._reader_messages(polka) + [{"role": "assistant", "content": self.notes},
+                                                                {"role": "user", "content": ask}]}
+            if READER == "haiku":
+                body["reasoning"] = {"effort": os.getenv("TELEPAT_READER_EFFORT", "low")}
+            headers = {"Authorization": "Bearer " + os.environ["OPENROUTER_API_KEY"].strip(),
+                       "X-Title": "Quantareon avatar entry notes check", "HTTP-Referer": "https://quantareon.com"}
+            async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=10.0)) as client:
+                r = await client.post(OPENROUTER, headers=headers, json=body)
+            data = r.json()
+            fresh = ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+            cost = (data.get("usage") or {}).get("cost")
+            if cost:
+                self.cost = (self.cost or 0) + cost
+            if fresh.strip():
+                self.notes = aspect_guard.replace_sections(self.notes, fresh)
+            left = aspect_guard.check(self.notes, aspects)
+            if left:
+                self.notes = aspect_guard.drop_wrong_sentences(self.notes, left)
+            await notify(f"Машина: переписано разделов {len(errors)}; ошибок после переписки "
+                         f"{sum(len(v) for v in left.values())}" + (" — неверные фразы убраны" if left else ""))
+        except Exception as exc:
+            logger.warning("Aspect guard failed: %s: %s", type(exc).__name__, str(exc)[:200])
+
     def _reader_messages(self, polka: str) -> list[dict]:
         """06.12 (owner): the reader's prompt and the machine's shelf - nothing else (the days are asked on demand)."""
         lunar = self.lunar_block()
+        from telepat.astro import aspect_guard
+        key = aspect_guard.key_block(aspect_guard.parse(polka))      # 06.12 (owner): the machine picks the strongest
         return [{"role": "system", "content": load_prompt("astro_reader.md")},
-                {"role": "user", "content": "ПОЛОЧКА МАШИНЫ:\n\n" + polka + ("\n\n" + lunar if lunar else "")}]
+                {"role": "user", "content": "ПОЛОЧКА МАШИНЫ:\n\n" + polka + ("\n\n" + lunar if lunar else "")
+                 + ("\n\n" + key if key else "")}]
 
     async def _read(self, polka: str, notify) -> None:
         body = {
