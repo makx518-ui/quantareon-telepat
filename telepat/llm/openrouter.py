@@ -82,7 +82,7 @@ class OpenRouterConversationProvider(ConversationProvider):
         return os.getenv("TELEPAT_AVATAR_OPENROUTER_MODEL", "anthropic/claude-haiku-5.5")
 
     def _payload(self, context: ContextPacket, *, stream: bool) -> dict:
-        return {
+        body = {
             "model": self.model,
             "messages": _cached(build_chat_messages(context)),
             "temperature": 0.55,
@@ -93,6 +93,12 @@ class OpenRouterConversationProvider(ConversationProvider):
             "stream": stream,
             **_no_upfront_thinking(),
         }
+        if "haiku" in self.model:
+            # 06.12 (probe on Modal: HTTP 400 «Thinking.type between_tools is not supported on claude-haiku-5.5»):
+            # Haiku answers without thinking at all - no thinking settings are sent
+            body.pop("thinking", None)
+            body.pop("reasoning", None)
+        return body
 
     def _headers(self) -> dict:
         return {"Authorization": f"Bearer {self._key()}", "X-Title": "Quantareon live avatar",

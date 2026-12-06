@@ -1060,9 +1060,13 @@ def reader_brief(notes: str) -> str:
     psychological portrait whole; the «Основание» lines (the sky's words) only when he asks about astrology."""
     rows = []
     for title in READER_SECTIONS[:-1]:
-        m = re.search(r"Суть:\s*(.+?)(?=\n\s*\**Основание|\Z)", _section(notes, title), flags=re.S)
-        if m:
-            rows.append(title.capitalize() + ": " + re.sub(r"\s+", " ", m.group(1)).strip(" *"))
+        part = _section(notes, title)
+        m = re.search(r"Суть:\**\s*(.+?)(?=\n\s*\**Основание|\Z)", part, flags=re.S)
+        # 06.12 (probe): «ДЕНЬ», «РЕЗЮМЕ», «НЕРВ» came without the «Суть:» mark - the section itself, without «Основание»
+        text = m.group(1) if m else re.split(r"\n\s*\**Основание", part)[0]
+        text = re.sub(r"\s+", " ", text.replace("**", "")).strip(" *")
+        if text:
+            rows.append(title.capitalize() + ": " + text)
     portrait = _section(notes, "ПСИХОЛОГИЧЕСКИЙ ПОРТРЕТ")
     if portrait:
         rows.append("Психологический портрет: " + re.sub(r"\s+", " ", portrait).strip())
