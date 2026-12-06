@@ -23,7 +23,7 @@ def test_pass_only_for_the_owner_key(monkeypatch):
 def test_face_needs_a_pass(monkeypatch):
     monkeypatch.setattr(main.anam, "configured", lambda: True)
 
-    async def fake_token(*a):
+    async def fake_token(*a, **kwargs):
         return {"sessionToken": "t"}
     monkeypatch.setattr(main.anam, "create_session_token", fake_token)
     c = _client(monkeypatch)
@@ -31,6 +31,36 @@ def test_face_needs_a_pass(monkeypatch):
     assert c.post("/avatar/anam/session", json={"pass": "made-up"}).status_code == 403
     good = door.issue("owner")
     assert c.post("/avatar/anam/session", json={"pass": good}).json() == {"sessionToken": "t"}
+
+
+def test_new_stars_avatar_requires_an_owner_pass(monkeypatch):
+    monkeypatch.setattr(main.anam, "configured", lambda: True)
+    monkeypatch.setenv("TELEPAT_ANAM_AVATAR_ID_STARS", "public-stars-id")
+    monkeypatch.setenv("TELEPAT_ANAM_AVATAR_ID_CALM", "calm-id")
+
+    async def fake_token(look, notes, expressivity, *, owner):
+        persona = main.anam.session_token_request(look, notes, expressivity, owner=owner)["personaConfig"]
+        return {"avatarId": persona["avatarId"]}
+
+    async def active_talk(code):
+        assert code == "paid"
+        return {"active": True}
+
+    monkeypatch.setattr(main.anam, "create_session_token", fake_token)
+    monkeypatch.setattr(main.seans, "talk_of", active_talk)
+    client = _client(monkeypatch, locked=False)
+    path = "/avatar/anam/session"
+    owner_pass = door.issue("owner")
+    paid_pass = door.issue("seans:paid")
+
+    assert client.post(path, json={"look": "stars", "pass": owner_pass}).json() == {
+        "avatarId": "6b1d3b16-5ddd-4b45-91ec-d4d460cc9724"
+    }
+    assert client.post(path, json={"look": "stars", "pass": paid_pass, "owner": True}).json() == {
+        "avatarId": "public-stars-id"
+    }
+    assert client.post(path, json={"look": "stars", "owner": True}).json() == {"avatarId": "public-stars-id"}
+    assert client.post(path, json={"look": "calm", "pass": owner_pass}).json() == {"avatarId": "calm-id"}
 
 
 def test_voice_with_owner_mark_but_no_pass_is_closed(monkeypatch):
