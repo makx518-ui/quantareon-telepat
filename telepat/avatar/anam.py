@@ -82,7 +82,7 @@ STILL_BODY_NOTES = {
         "While listening you sit perfectly still in the armchair, back and shoulders pressed against the "
         "backrest, chest and shoulders motionless. Only small natural movements of the head and eyes, "
         "occasional slow blinks and a calm attentive face. No swaying, no leaning, no shoulder movement."),
-    "expressivity": 0.3,
+    "expressivity": 0.0,                      # 06.12 (owner): zero everywhere
 }
 
 
@@ -104,7 +104,7 @@ CALM_EXPRESSIVITY = 0.0       # 02.12 (owner): use zero expressivity for the cal
 
 
 def calm_face_notes(expressivity: float | None = None) -> dict:
-    value = CALM_EXPRESSIVITY if expressivity is None else max(0.0, min(1.0, float(expressivity)))
+    value = CALM_EXPRESSIVITY                 # 06.12 (owner): expressivity 0 everywhere, no page can raise it
     return {"customStylePrompt": CALM_FACE_SPEAKING, "customIdlingStylePrompt": CALM_FACE_IDLE,
             "expressivity": value}
 
@@ -119,7 +119,7 @@ def session_token_request(look: str | None = None, notes: str | None = None,
     }
     if os.getenv("TELEPAT_ANAM_STILL_BODY", "0").strip().lower() not in {"0", "false", "no"}:
         persona["directorNotes"] = dict(STILL_BODY_NOTES)
-    if notes == "calm":
+    if notes == "calm" or look == "stars":     # 06.12 (owner): the calm face, expressivity 0, always on the new card
         persona["directorNotes"] = calm_face_notes(expressivity)
     return {
         "personaConfig": persona,
